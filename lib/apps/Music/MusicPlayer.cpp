@@ -8,6 +8,7 @@
 #include "AudioService.h"
 #include "MediaSession.h"
 #include "MusicLibrary.h"
+#include "MusicWorker.h"
 #include "RadioStream.h"
 #include "Settings.h"
 #include "os_logic/stations.h"
@@ -161,6 +162,27 @@ void tickSleep() {
 
 void tickFiles();
 
+// The system media card's cover (lock screen, Control Center): the playing
+// file's cover at Media size (96 px, MediaSession::kCover) once MusicWorker has
+// it in its cache; none for radio or a file without a picture.
+int s_coverFor = -2;
+bool s_coverDone = true;
+
+void tickCover() {
+  int want = !s_radio && s_active ? s_q.current() : -1;
+  if (want != s_coverFor) {
+    s_coverFor = want;
+    MediaSession::setCover(nullptr);
+    const MusicLib::Track *t = MusicLib::track(want);
+    s_coverDone = !t || (!t->artLen && t->folderArt == MusicLib::kNoFolderArt); // nothing to show
+  }
+  if (s_coverDone) return;
+  const lv_img_dsc_t *a = MusicWorker::art(want, ArtSize::Media);
+  if (!a || a->header.w != MediaSession::kCover || a->header.h != MediaSession::kCover) return;
+  MediaSession::setCover(reinterpret_cast<const uint16_t *>(a->data));
+  s_coverDone = true;
+}
+
 void tick(lv_timer_t *) {
   MusicLib::poll();
   tickSleep();
@@ -170,6 +192,7 @@ void tick(lv_timer_t *) {
     ++s_changes;
   }
   tickFiles();
+  tickCover();
   publishSession();
 }
 
