@@ -453,4 +453,9 @@ bool playStation(int index) {
 bool radio() { return s_radio; }
 int station() { return s_radio ? s_station : -1; }
 
+const oslogic::Station *currentStation() {
+  if (!s_radio || !s_stations || s_station < 0 || s_station >= s_stations->count()) return nullptr;
+  return &s_stations->at(s_station);
+}
+
 } // namespace MusicPlayer

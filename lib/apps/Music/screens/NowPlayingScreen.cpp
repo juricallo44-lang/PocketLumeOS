@@ -262,12 +262,13 @@ private:
       MusicUi::trackMenu(cur_, *nav_, true);
       return;
     }
-    static const char *const items[] = {"Stations", "Sleep timer"};
-    Ui::actionSheet("Radio", items, 2,
+    static const char *const items[] = {"Stations", "Stream info", "Sleep timer"};
+    Ui::actionSheet("Radio", items, 3,
                     [](void *ud, int k) {
                       MusicNav *n = static_cast<MusicNav *>(ud);
                       if (k == 0) n->open(screenArgs(ScreenId::Radio));
-                      else if (k == 1) n->open(screenArgs(ScreenId::Sleep));
+                      else if (k == 1) n->open(screenArgs(ScreenId::FileInfo, ListKind::Songs, -1));
+                      else if (k == 2) n->open(screenArgs(ScreenId::Sleep));
                     },
                     nav_);
   }

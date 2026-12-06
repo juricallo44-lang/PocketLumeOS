@@ -10,6 +10,7 @@
 
 namespace oslogic {
 class StationList;
+struct Station;
 }
 
 namespace MusicPlayer {
@@ -64,5 +65,6 @@ void setStations(const oslogic::StationList *list);
 bool playStation(int index); // false when there is no such station
 bool radio();                // the radio is the current source
 int station();               // -1 when not radio
+const oslogic::Station *currentStation(); // the playing station, nullptr when not radio
 
 } // namespace MusicPlayer
