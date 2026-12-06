@@ -99,6 +99,10 @@ void trackMenu(int trackId, MusicNav &nav, bool nowPlaying, int playlist = -1, i
                void *changedUd = nullptr);
 void addToPlaylist(int trackId); // playlists + "New playlist..."
 
+// Album card for grids: Grid-size cover (child 0), title, artist; onTap gets ud.
+lv_obj_t *albumCard(lv_obj_t *parent, int repId, int w, lv_event_cb_t onTap, void *ud);
+lv_obj_t *albumCardCover(lv_obj_t *card);
+
 // Spectrum view drawn from AudioService's 32 bands. The screen enables the
 // spectrum (AudioService::spectrumEnable) while it is visible and calls
 // spectrumUpdate about 30 times a second.

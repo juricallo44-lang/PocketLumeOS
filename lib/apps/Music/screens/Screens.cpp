@@ -7,6 +7,8 @@ MusicScreen *newChiptuneScreen();
 MusicScreen *newNowPlayingScreen();
 MusicScreen *newLibraryScreen();
 MusicScreen *newTrackListScreen();
+MusicScreen *newGroupScreen();
+MusicScreen *newArtistScreen();
 
 MusicScreen *createScreen(ScreenId id) {
   switch (id) {
@@ -16,6 +18,8 @@ MusicScreen *createScreen(ScreenId id) {
   case ScreenId::NowPlaying: return newNowPlayingScreen();
   case ScreenId::Library: return newLibraryScreen();
   case ScreenId::Tracks: return newTrackListScreen();
+  case ScreenId::Groups: return newGroupScreen();
+  case ScreenId::Artist: return newArtistScreen();
   default: return nullptr;
   }
 }
