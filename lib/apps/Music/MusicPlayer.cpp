@@ -6,8 +6,11 @@
 
 #include "AppKit.h"
 #include "AudioService.h"
+#include "MediaSession.h"
 #include "MusicLibrary.h"
+#include "RadioStream.h"
 #include "Settings.h"
+#include "os_logic/stations.h"
 
 namespace MusicPlayer {
 namespace {
@@ -33,6 +36,10 @@ uint32_t s_sleepMin = 0;
 bool s_fading = false;
 uint8_t s_baseVol = 0;
 
+const oslogic::StationList *s_stations = nullptr;
+bool s_radio = false; // the radio is the source (s_active is about files)
+int s_station = -1;
+
 bool s_editing = false; // the current track is stopped for a tag save
 uint32_t s_editPos = 0;
 bool s_editPaused = false;
@@ -51,8 +58,56 @@ void cancelSleep() {
   s_sleepMin = 0;
 }
 
+void stopRadio() {
+  if (s_radio) RadioStream::stop();
+  s_radio = false;
+  s_station = -1;
+}
+
+bool radioBusy() {
+  RadioStream::State st = RadioStream::state();
+  return st == RadioStream::State::Connecting || st == RadioStream::State::Buffering ||
+         st == RadioStream::State::Playing || st == RadioStream::State::Reconnecting;
+}
+
+void publishSession() {
+  MediaSession::Info i = {};
+  if (s_radio && s_stations && s_station >= 0 && s_station < s_stations->count()) {
+    const oslogic::Station &st = s_stations->at(s_station);
+    char title[sizeof(i.title)];
+    i.source = MediaSession::Source::Radio;
+    i.playing = radioBusy();
+    if (RadioStream::title(title, sizeof(title))) {
+      strlcpy(i.title, title, sizeof(i.title));
+      strlcpy(i.sub, st.name, sizeof(i.sub));
+    } else {
+      strlcpy(i.title, st.name, sizeof(i.title));
+      RadioStream::State rs = RadioStream::state();
+      const char *sub = rs == RadioStream::State::Connecting     ? "Connecting..."
+                        : rs == RadioStream::State::Buffering    ? "Buffering..."
+                        : rs == RadioStream::State::Reconnecting ? "Reconnecting..."
+                        : rs == RadioStream::State::Error        ? RadioStream::errorText()
+                        : rs == RadioStream::State::Playing      ? "Live radio"
+                                                                 : "Stopped";
+      strlcpy(i.sub, sub, sizeof(i.sub));
+    }
+  } else if (s_active) {
+    const MusicLib::Track *t = MusicLib::track(s_q.current());
+    if (t) {
+      i.source = MediaSession::Source::File;
+      i.playing = playing();
+      strlcpy(i.title, t->title, sizeof(i.title));
+      strlcpy(i.sub, MusicLib::artistOf(*t), sizeof(i.sub));
+      i.posMs = AudioService::positionMs();
+      i.durMs = t->durMs ? t->durMs : AudioService::durationMs();
+    }
+  }
+  MediaSession::publish(i);
+}
+
 void startCurrent(uint32_t startMs = 0) {
   s_editing = false;
+  stopRadio();
   const MusicLib::Track *t = MusicLib::track(s_q.current());
   if (!t) {
     s_active = false;
@@ -104,9 +159,32 @@ void tickSleep() {
   if (v != AudioService::volume()) AudioService::setVolume(v);
 }
 
+void tickFiles();
+
 void tick(lv_timer_t *) {
   MusicLib::poll();
   tickSleep();
+  static uint32_t radioGen = 0;
+  if (s_radio && RadioStream::generation() != radioGen) {
+    radioGen = RadioStream::generation();
+    ++s_changes;
+  }
+  tickFiles();
+  publishSession();
+}
+
+void onMedia(MediaSession::Cmd c, uint32_t arg) {
+  switch (c) {
+  case MediaSession::Cmd::PlayPause: togglePlay(); break;
+  case MediaSession::Cmd::Next: next(); break;
+  case MediaSession::Cmd::Prev: prev(); break;
+  case MediaSession::Cmd::Seek:
+    if (!s_radio && s_active) AudioService::seekMs(arg);
+    break;
+  }
+}
+
+void tickFiles() {
   if (!s_active || s_editing) return;
   AudioPlayState st = AudioService::state();
   if (s_waiting) {
@@ -148,6 +226,7 @@ void begin() {
   s_repeat = r == 1 ? oslogic::Repeat::All : (r == 2 ? oslogic::Repeat::One : oslogic::Repeat::Off);
   s_shuffle = Settings::getInt("music", "shuf", 0) != 0;
   s_fade = Settings::getInt("music", "fade", 1) != 0;
+  MediaSession::setHandler(onMedia);
   s_timer = lv_timer_create(tick, 300, nullptr);
 }
 
@@ -189,6 +268,12 @@ void addToQueue(int id) {
 }
 
 void togglePlay() {
+  if (s_radio) { // live radio: stop, and start again from now
+    if (radioBusy()) RadioStream::stop();
+    else playStation(s_station);
+    ++s_changes;
+    return;
+  }
   AudioPlayState st = AudioService::state();
   if (s_active && st == AudioPlayState::Playing && AudioService::mainActive()) {
     AudioService::pause();
@@ -209,11 +294,20 @@ void togglePlay() {
 }
 
 void next() {
+  if (s_radio && s_stations && s_stations->count()) {
+    playStation((s_station + 1) % s_stations->count());
+    return;
+  }
   s_errors = 0;
   advance(1, false);
 }
 
 void prev() {
+  if (s_radio && s_stations && s_stations->count()) {
+    int n = s_stations->count();
+    playStation((s_station + n - 1) % n);
+    return;
+  }
   s_errors = 0;
   if (s_active && AudioService::positionMs() > 3000) {
     AudioService::seekMs(0);
@@ -233,6 +327,7 @@ void stop() {
   if (s_active) AudioService::stop();
   s_active = false;
   s_editing = false;
+  stopRadio();
   ++s_changes;
 }
 
@@ -256,11 +351,13 @@ void endEdit() {
 
 void release() {
   s_active = false;
+  stopRadio();
   ++s_changes;
 }
 
 bool active() { return s_active; }
 bool playing() {
+  if (s_radio) return radioBusy();
   return s_active && AudioService::mainActive() &&
          (s_waiting || AudioService::state() == AudioPlayState::Playing);
 }
@@ -331,5 +428,29 @@ void setFade(bool on) {
 }
 
 uint32_t changes() { return s_changes; }
+
+void setStations(const oslogic::StationList *list) {
+  s_stations = list;
+  if (s_radio && (!list || s_station >= list->count())) stopRadio();
+  ++s_changes;
+}
+
+bool playStation(int index) {
+  if (!s_stations || index < 0 || index >= s_stations->count()) return false;
+  if (s_active) { // the radio replaces the file
+    AudioService::stop();
+    s_active = false;
+    s_editing = false;
+  }
+  s_radio = true;
+  s_station = index;
+  RadioStream::play(s_stations->at(index).url);
+  ++s_changes;
+  publishSession();
+  return true;
+}
+
+bool radio() { return s_radio; }
+int station() { return s_radio ? s_station : -1; }
 
 } // namespace MusicPlayer

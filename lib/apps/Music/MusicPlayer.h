@@ -8,9 +8,13 @@
 
 #include "os_logic/playqueue.h"
 
+namespace oslogic {
+class StationList;
+}
+
 namespace MusicPlayer {
 
-void begin(); // idempotent
+void begin(); // idempotent; also handles the system media controls (MediaSession)
 
 void playIds(const uint16_t *ids, int n, int start, bool shuffle);
 bool playPath(const char *path); // any MP3/WAV file; false when it can't be played
@@ -52,5 +56,13 @@ uint32_t changes(); // bumps when the current track or the queue changes
 // paused if it was paused, unless something else was started meanwhile.
 bool beginEdit(int id);
 void endEdit();
+
+// Internet radio. Playing a station stops a file and the other way round;
+// next/prev step through the stations; play/pause stops and restarts the
+// live stream. The station list belongs to the Music app.
+void setStations(const oslogic::StationList *list);
+bool playStation(int index); // false when there is no such station
+bool radio();                // the radio is the current source
+int station();               // -1 when not radio
 
 } // namespace MusicPlayer
