@@ -718,6 +718,7 @@ void runSpectrumTests(); // test_spectrum.cpp
 void runLrcTests(); // test_lrc.cpp
 void runRadioTests(); // test_radio.cpp
 void runMp4Tests(); // test_mp4.cpp
+void runId3WriteTests(); // test_id3write.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -761,6 +762,7 @@ static int runAll() {
   runLrcTests();
   runRadioTests();
   runMp4Tests();
+  runId3WriteTests();
   return UNITY_END();
 }
 

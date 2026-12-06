@@ -16,6 +16,7 @@ struct Id3Info {
   char title[96];
   char artist[64];
   char album[64];
+  char albumArtist[64]; // TPE2 / TP2
   char genre[32];
   uint16_t track;
   uint16_t year;

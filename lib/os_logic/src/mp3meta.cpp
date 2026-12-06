@@ -190,6 +190,7 @@ bool readId3(ReadAtFn rd, void *ctx, uint32_t fileSize, Id3Info &out) {
         if (idIs(id, idLen, "TIT2", "TT2")) dst = out.title, cap = sizeof(out.title);
         else if (idIs(id, idLen, "TPE1", "TP1")) dst = out.artist, cap = sizeof(out.artist);
         else if (idIs(id, idLen, "TALB", "TAL")) dst = out.album, cap = sizeof(out.album);
+        else if (idIs(id, idLen, "TPE2", "TP2")) dst = out.albumArtist, cap = sizeof(out.albumArtist);
         else if (idIs(id, idLen, "TCON", "TCO")) dst = out.genre, cap = sizeof(out.genre), numeric = 3;
         else if (idIs(id, idLen, "TRCK", "TRK")) numeric = 1;
         else if (idIs(id, idLen, "TYER", "TYE") || idIs(id, idLen, "TDRC", nullptr)) numeric = 2;
