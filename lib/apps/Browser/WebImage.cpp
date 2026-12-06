@@ -33,7 +33,7 @@ struct Job {
 };
 
 namespace {
-constexpr size_t kJpegPool = 4096;       // TJpgDec work area (JD_FASTDECODE 0 needs about 3.1 KB)
+constexpr size_t kJpegPool = 6144;       // TJpgDec work area (JD_FASTDECODE 1 needs up to about 4.4 KB)
 constexpr uint32_t kMaxJpegPixels = 40u * 1000u * 1000u;
 constexpr uint32_t kTaskStack = 8192;
 constexpr size_t kProgressiveMemory = 3u * 1024u * 1024u; // working memory for a progressive JPEG

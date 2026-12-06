@@ -53,7 +53,7 @@ constexpr uint32_t kRawSnapTimeoutMs = 45000; // a raw 640x480 frame is 614 KB
 constexpr uint32_t kFrameStaleMs = 3000; // "Connected" needs a frame in the last 3 s
 constexpr uint8_t kQualities[] = {40, 60, 80, 95}; // CameraLink::Quality
 constexpr int kRxDepth = 48;
-constexpr size_t kJpegWork = 4096;       // TJpgDec work area (JD_FASTDECODE 0 needs about 3.1 KB)
+constexpr size_t kJpegWork = 6144;       // TJpgDec work area (JD_FASTDECODE 1 needs up to about 4.4 KB)
 constexpr size_t kDecodeCap = 256 * 1024; // largest stream frame the decoder takes (a 640x480 JPEG is far smaller)
 
 Res resOf(CameraLink::Size s) { return s == CameraLink::Size::Small ? Res::Qqvga : s == CameraLink::Size::Large ? Res::Vga : Res::Qvga; }
