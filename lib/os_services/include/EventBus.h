@@ -48,6 +48,7 @@ enum class EventType : uint16_t {
   CamPairPrompt,  // payload = CameraLink::PairPrompt*
   CamSnapshot,    // i0 = 1 saved / 0 failed; payload = CameraLink::Snapshot* (null on failure)
   CamRecord,      // i0 = 1 started / 0 saved / -1 failed; i1 = length ms; payload = char* path, or the reason
+  MusicTagsSaved, // i0 = track id; i1 = 0 saved / <0 error (MusicTags::errorText)
 };
 
 struct UiEvent {

@@ -894,4 +894,14 @@ void updateTags(int id, const char *title, const char *artist, const char *album
   ++s_gen;
 }
 
+void updateFile(int id, uint32_t size, uint32_t artOffset, uint32_t artLen, bool artPng) {
+  if (id < 0 || id >= s_n) return;
+  Track &t = s_table[id];
+  t.size = size;
+  t.artOffset = artOffset;
+  t.artLen = artOffset ? artLen : 0;
+  t.artPng = artPng;
+  ++s_gen;
+}
+
 } // namespace MusicLib

@@ -33,6 +33,11 @@ uint32_t s_sleepMin = 0;
 bool s_fading = false;
 uint8_t s_baseVol = 0;
 
+bool s_editing = false; // the current track is stopped for a tag save
+uint32_t s_editPos = 0;
+bool s_editPaused = false;
+uint32_t s_editChanges = 0;
+
 uint32_t rnd(uint32_t n) { return Kit::randBelow(n); }
 
 void endFade() {
@@ -46,7 +51,8 @@ void cancelSleep() {
   s_sleepMin = 0;
 }
 
-void startCurrent() {
+void startCurrent(uint32_t startMs = 0) {
+  s_editing = false;
   const MusicLib::Track *t = MusicLib::track(s_q.current());
   if (!t) {
     s_active = false;
@@ -56,7 +62,7 @@ void startCurrent() {
   s_active = true;
   s_waiting = true;
   s_waitMs = millis();
-  AudioService::playFile(t->path);
+  AudioService::playFile(t->path, startMs);
   MusicLib::noteRecent(s_q.current());
   ++s_changes;
 }
@@ -101,7 +107,7 @@ void tickSleep() {
 void tick(lv_timer_t *) {
   MusicLib::poll();
   tickSleep();
-  if (!s_active) return;
+  if (!s_active || s_editing) return;
   AudioPlayState st = AudioService::state();
   if (s_waiting) {
     if (st == AudioPlayState::Playing || st == AudioPlayState::Paused) {
@@ -226,7 +232,26 @@ void jump(int pos) {
 void stop() {
   if (s_active) AudioService::stop();
   s_active = false;
+  s_editing = false;
   ++s_changes;
+}
+
+bool beginEdit(int id) {
+  if (!s_active || s_editing || s_q.current() != id) return false;
+  s_editPaused = AudioService::state() == AudioPlayState::Paused;
+  s_editPos = AudioService::positionMs();
+  s_editing = true;
+  s_editChanges = s_changes;
+  AudioService::stop();
+  return true;
+}
+
+void endEdit() {
+  if (!s_editing) return;
+  s_editing = false;
+  if (!s_active || s_changes != s_editChanges) return; // something else started or it was stopped
+  startCurrent(s_editPos);
+  if (s_editPaused) AudioService::pause();
 }
 
 void release() {

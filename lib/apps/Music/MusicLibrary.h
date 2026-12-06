@@ -109,5 +109,7 @@ bool artSource(int id, char *path, size_t cap, uint32_t &off, uint32_t &len, boo
 uint8_t *readArt(int id, size_t &len);
 // After a tag save: the table shows the new tags without a rescan.
 void updateTags(int id, const char *title, const char *artist, const char *album, uint16_t year, uint16_t trackNo);
+// After a tag save: the file's new size and where its embedded cover now is (0 = none).
+void updateFile(int id, uint32_t size, uint32_t artOffset, uint32_t artLen, bool artPng);
 
 } // namespace MusicLib

@@ -47,4 +47,10 @@ void setFade(bool on);
 
 uint32_t changes(); // bumps when the current track or the queue changes
 
+// Tag editor: if track `id` is the one playing, it is stopped (true) so its
+// file can be rewritten; endEdit() starts it again at the same position,
+// paused if it was paused, unless something else was started meanwhile.
+bool beginEdit(int id);
+void endEdit();
+
 } // namespace MusicPlayer
