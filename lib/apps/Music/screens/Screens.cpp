@@ -13,6 +13,8 @@ MusicScreen *newPlaylistsScreen();
 MusicScreen *newQueueScreen();
 MusicScreen *newEqualizerScreen();
 MusicScreen *newSleepScreen();
+MusicScreen *newVisualizerScreen();
+MusicScreen *newLyricsScreen();
 
 MusicScreen *createScreen(ScreenId id) {
   switch (id) {
@@ -28,6 +30,8 @@ MusicScreen *createScreen(ScreenId id) {
   case ScreenId::Queue: return newQueueScreen();
   case ScreenId::Equalizer: return newEqualizerScreen();
   case ScreenId::Sleep: return newSleepScreen();
+  case ScreenId::Visualizer: return newVisualizerScreen();
+  case ScreenId::Lyrics: return newLyricsScreen();
   default: return nullptr;
   }
 }
