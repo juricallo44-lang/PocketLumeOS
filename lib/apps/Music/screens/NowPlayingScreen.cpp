@@ -134,6 +134,8 @@ public:
       MusicWorker::show(cover_, trackId, ArtSize::Cover);
   }
 
+  // a favourite or a rescan: redraw in place (rebuilding would restart the spectrum)
+  void onLibraryChanged() override { refresh(true); }
   bool showsMiniPlayer() const override { return false; }
   void pause() override { stopSpectrum(); }
   void resume() override {
