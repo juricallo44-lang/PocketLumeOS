@@ -1,10 +1,15 @@
 // PocketlumeOS camera node: an ESP32-S3 with an OV7670 that finds PocketlumeOS
 // devices over ESP-NOW and streams JPEG frames to the one that asks.
 //
-// Tasks: loop() (Arduino task) runs discovery, pairing, commands and sending;
-// the "enc" task captures RGB565 frames and encodes them to JPEG, so encoding
-// the next frame overlaps sending the current one. The ESP-NOW callbacks only
-// queue packets and count send results.
+// Tasks: loop() (Arduino task, core 1) runs discovery, pairing, commands and
+// sending; the "enc" task (core 0) captures frames and encodes them to JPEG, so
+// encoding the next frame overlaps sending the current one. The ESP-NOW
+// callbacks only queue packets and count send results.
+//
+// Pixels: YUV 4:2:2 when the sensor driver offers it (8-bit brightness, no
+// RGB565 banding, and the JPEG encoder needs no colour conversion), otherwise
+// RGB565. The radio sends stream chunks at a rate chosen per RadioMode; in Auto
+// it steps up while chunks get through and down when they start to fail.
 //
 // Protocol: lib/os_logic/include/os_logic/camproto.h (shared with PocketlumeOS).
 #include <Arduino.h>
@@ -31,13 +36,33 @@ namespace {
 constexpr int kMaxTrusted = 4;   // encrypted ESP-NOW peers are limited (7 per chip)
 constexpr int kMaxDevices = 8;
 constexpr uint8_t kDefaultQuality = 60;
-constexpr uint8_t kSnapshotQuality = 90;
-constexpr uint8_t kMaxFpsQvga = 12;
-constexpr uint8_t kMaxFpsQqvga = 20;
-constexpr uint32_t kSnapshotGiveUpMs = 8000;
+constexpr uint8_t kSnapshotQuality = 95;
+constexpr uint32_t kSnapshotGiveUpMs = 30000; // a raw 640x480 frame needs a few seconds at 1 Mbit/s
 constexpr uint32_t kPairWindowMs = 5 * 60 * 1000;
-constexpr int kChunksInFlight = 2;
-constexpr int kTxFifo = 16;
+constexpr int kChunksInFlight = 6;
+constexpr int kTxFifo = 24;
+constexpr int kRxDepth = 24;
+
+uint8_t maxFps(Res r) { return r == Res::Qqvga ? 30 : r == Res::Vga ? 15 : 25; }
+framesize_t frameSize(Res r) { return r == Res::Qqvga ? FRAMESIZE_QQVGA : r == Res::Vga ? FRAMESIZE_VGA : FRAMESIZE_QVGA; }
+
+// Radio rates for stream chunks, slowest (longest range) first.
+struct RateStep {
+  wifi_phy_mode_t mode;
+  wifi_phy_rate_t rate;
+  uint8_t mbps;
+};
+const RateStep kRates[] = {
+    {WIFI_PHY_MODE_11B, WIFI_PHY_RATE_1M_L, 1},       {WIFI_PHY_MODE_11G, WIFI_PHY_RATE_6M, 6},
+    {WIFI_PHY_MODE_11G, WIFI_PHY_RATE_12M, 12},       {WIFI_PHY_MODE_11G, WIFI_PHY_RATE_24M, 24},
+    {WIFI_PHY_MODE_HT20, WIFI_PHY_RATE_MCS3_LGI, 26}, {WIFI_PHY_MODE_HT20, WIFI_PHY_RATE_MCS5_LGI, 52},
+    {WIFI_PHY_MODE_HT20, WIFI_PHY_RATE_MCS7_LGI, 65},
+};
+constexpr int kRateCount = sizeof(kRates) / sizeof(kRates[0]);
+constexpr int kRateAutoStart = 4;   // 26 Mbit/s
+constexpr int kRateWindow = 64;     // chunk results per decision
+constexpr int kRateFailPct = 20;    // more failures than this: one step down
+constexpr int kRateCleanWindows = 2; // windows without a failure before one step up
 const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 // esp_now_send_cb_t changed its first parameter in IDF 5.5; take it from the typedef
@@ -66,8 +91,8 @@ struct Device {
 
 struct Rx {
   uint8_t mac[6];
-  uint8_t len;
   uint8_t unicast;
+  uint16_t len;
   uint8_t data[kEspNowMax];
 };
 
@@ -98,11 +123,20 @@ volatile int g_chunksInFlight = 0;
 uint16_t g_retry[kTxFifo];
 volatile int g_retryCount = 0;
 volatile int g_probeOk = -1; // device index whose probe was acknowledged
+volatile uint16_t g_chunkResults = 0, g_chunkFails = 0; // since the last rate decision
+
+// radio rate of the stream
+RadioMode g_radioMode = RadioMode::Auto;
+int g_rateIdx = kRateAutoStart;
+int g_cleanWindows = 0;
 
 // streaming
 int g_viewer = -1;
 bool g_streaming = false;
 bool g_snapPending = false;
+Res g_snapRes = Res::Vga;
+bool g_snapRaw = false;
+bool g_yuv = false; // the sensor delivers YUV 4:2:2 (else RGB565)
 Res g_res = Res::Qvga;
 uint8_t g_maxQ = kDefaultQuality;
 std::atomic<bool> g_wantVflip{false}, g_wantMirror{false};
@@ -118,6 +152,7 @@ struct OutFrame {
   uint32_t crc = 0;
   Res res = Res::Qvga;
   bool snapshot = false;
+  uint8_t flags = 0; // kChunk* bits
   bool sending = false;
   bool waitingAck = false;
   uint32_t firstTx = 0;
@@ -133,6 +168,7 @@ struct OutFrame {
 struct EncJob {
   uint8_t quality;
   bool snapshot;
+  bool raw; // copy the sensor's pixels instead of encoding them
   Res res;
 };
 QueueHandle_t g_encReq = nullptr;
@@ -141,6 +177,7 @@ std::atomic<bool> g_encReady{false};
 uint8_t *g_encBuf = nullptr;
 size_t g_encLen = 0;
 bool g_encSnapshot = false;
+bool g_encRaw = false;
 Res g_encRes = Res::Qvga;
 
 // ------------------------------------------------------------ helpers
@@ -207,6 +244,23 @@ bool setPeer(const uint8_t *mac, const uint8_t *key) {
   return e == ESP_OK;
 }
 
+// Radio rate for everything sent to this peer.
+void setPeerRate(const uint8_t *mac, int idx) {
+  if (idx < 0) idx = 0;
+  if (idx >= kRateCount) idx = kRateCount - 1;
+  esp_now_rate_config_t rc = {};
+  rc.phymode = kRates[idx].mode;
+  rc.rate = kRates[idx].rate;
+  rc.ersu = false;
+  rc.dcm = false;
+  esp_err_t e = esp_now_set_peer_rate_config(mac, &rc);
+  if (e != ESP_OK) Serial.printf("radio: rate %u Mbit/s not set (0x%x)\n", (unsigned)kRates[idx].mbps, (unsigned)e);
+}
+
+int rateForMode(RadioMode m) {
+  return m == RadioMode::LongRange ? 0 : m == RadioMode::MaxSpeed ? kRateCount - 1 : kRateAutoStart;
+}
+
 // ------------------------------------------------------------ status LED
 void led(uint8_t r, uint8_t g, uint8_t b) {
 #if CAM_LED_PIN >= 0
@@ -266,6 +320,8 @@ void onSent(SendCbArg, esp_now_send_status_t status) {
     --g_txCount;
     if (r.kind == TxKind::Chunk) {
       --g_chunksInFlight;
+      ++g_chunkResults;
+      if (status != ESP_NOW_SEND_SUCCESS) ++g_chunkFails;
       if (status != ESP_NOW_SEND_SUCCESS && g_retryCount < kTxFifo) g_retry[g_retryCount++] = r.idx;
     } else if (r.kind == TxKind::Probe && status == ESP_NOW_SEND_SUCCESS) {
       g_probeOk = r.idx; // a paired device acknowledged us on this channel
@@ -279,7 +335,7 @@ void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
     return;
   Rx r;
   memcpy(r.mac, info->src_addr, 6);
-  r.len = (uint8_t)len;
+  r.len = (uint16_t)len;
   r.unicast = info->des_addr && !macEq(info->des_addr, kBcast);
   memcpy(r.data, data, (size_t)len);
   xQueueSend(g_rx, &r, 0);
@@ -289,10 +345,10 @@ void sendHello() {
   Hello h{};
   memcpy(h.name, g_name, sizeof(h.name));
   memcpy(h.mac, g_mac, 6);
-  h.caps = g_cameraOk ? (kCapQvga | kCapQqvga | kCapJpeg) : 0;
+  h.caps = g_cameraOk ? (kCapQvga | kCapQqvga | kCapVga | kCapJpeg | kCapRaw) : 0;
   if (g_nTrusted < kMaxTrusted && (g_nTrusted == 0 || (int32_t)(g_pairOpenUntil - millis()) > 0)) h.caps |= kCapPairing;
   h.busy = g_streaming ? 1 : 0;
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   send(kBcast, pkt, encodeHello(h, pkt, sizeof(pkt)));
 }
 
@@ -307,14 +363,15 @@ void sendBeat(int di, uint32_t now, TxKind kind) {
   b.quality = g_rate.quality();
   b.res = (uint8_t)g_res;
   b.flags = (uint8_t)((g_wantVflip ? 1 : 0) | (g_wantMirror ? 2 : 0) | (g_viewer >= 0 && g_viewer != di ? 4 : 0));
-  uint8_t pkt[kEspNowMax];
+  b.rate = g_viewer == di && g_streaming ? kRates[g_rateIdx].mbps : 0;
+  uint8_t pkt[kCtrlMax];
   send(d.mac, pkt, encodeBeat(b, pkt, sizeof(pkt)), kind, (uint16_t)di);
   d.lastBeat = now;
 }
 
 void reply(int di, const Cmd &c, CmdStatus st) {
   CmdReply r{c.seq, c.id, (uint8_t)st};
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   send(g_dev[di].mac, pkt, encodeCmdReply(r, pkt, sizeof(pkt)));
 }
 
@@ -340,36 +397,46 @@ bool cameraInit() {
   c.pin_pwdn = CAM_PIN_PWDN;
   c.pin_reset = CAM_PIN_RESET;
   c.xclk_freq_hz = CAM_XCLK_HZ;
-  c.pixel_format = PIXFORMAT_RGB565; // the OV7670 has no JPEG engine: encoded in software
-  c.frame_size = FRAMESIZE_QVGA;
+  // The OV7670 has no JPEG engine: frames are encoded in software. Buffers are
+  // sized for 640x480 so every size fits; the stream then picks its own.
+  c.pixel_format = PIXFORMAT_YUV422;
+  c.frame_size = FRAMESIZE_VGA;
   c.fb_count = 2;
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;
   esp_err_t e = esp_camera_init(&c);
   if (e != ESP_OK) {
+    Serial.printf("camera: YUV 4:2:2 not available (0x%x), using RGB565\n", (unsigned)e);
+    esp_camera_deinit();
+    c.pixel_format = PIXFORMAT_RGB565;
+    e = esp_camera_init(&c);
+  }
+  if (e != ESP_OK) {
     Serial.printf("camera: init failed (0x%x) - check the wiring in cam_pins.h\n", (unsigned)e);
     return false;
   }
+  g_yuv = c.pixel_format == PIXFORMAT_YUV422;
   sensor_t *s = esp_camera_sensor_get();
   if (s) {
+    if (s->set_framesize) s->set_framesize(s, frameSize(Res::Qvga));
     if (s->set_whitebal) s->set_whitebal(s, 1);
     if (s->set_awb_gain) s->set_awb_gain(s, 1);
     if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
     if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
-    Serial.printf("camera: sensor PID 0x%02X ready\n", (unsigned)s->id.PID);
+    Serial.printf("camera: sensor PID 0x%02X ready, %s\n", (unsigned)s->id.PID, g_yuv ? "YUV 4:2:2" : "RGB565");
   }
   return true;
 }
 
 void encTask(void *) {
-  Res cur = Res::Qvga;
+  Res cur = Res::Qvga; // cameraInit leaves the sensor at 320x240
   bool vflip = false, mirror = false;
   for (;;) {
     EncJob j;
     if (xQueueReceive(g_encReq, &j, portMAX_DELAY) != pdTRUE) continue;
     sensor_t *s = esp_camera_sensor_get();
     if (s && j.res != cur && s->set_framesize) {
-      s->set_framesize(s, j.res == Res::Qqvga ? FRAMESIZE_QQVGA : FRAMESIZE_QVGA);
+      s->set_framesize(s, frameSize(j.res));
       cur = j.res;
     }
     if (s && (vflip != g_wantVflip || mirror != g_wantMirror)) {
@@ -386,7 +453,18 @@ void encTask(void *) {
     }
     uint8_t *out = nullptr;
     size_t len = 0;
-    bool ok = fb && fb->width == (size_t)resWidth(cur) && frame2jpg(fb, j.quality, &out, &len);
+    bool ok = fb && fb->width == (size_t)resWidth(cur);
+    if (ok && j.raw) { // lossless: the sensor's own pixels
+      ok = fb->len == rawFrameLen(cur);
+      out = ok ? static_cast<uint8_t *>(heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM)) : nullptr;
+      ok = out != nullptr;
+      if (ok) {
+        memcpy(out, fb->buf, fb->len);
+        len = fb->len;
+      }
+    } else if (ok) {
+      ok = frame2jpg(fb, j.quality, &out, &len);
+    }
     if (fb) esp_camera_fb_return(fb);
     if (!ok && out) {
       free(out);
@@ -395,6 +473,7 @@ void encTask(void *) {
     g_encBuf = out;
     g_encLen = ok ? len : 0;
     g_encSnapshot = j.snapshot;
+    g_encRaw = j.raw;
     g_encRes = cur;
     g_encReady = true; // the loop takes the buffer
     g_encBusy = false;
@@ -403,7 +482,7 @@ void encTask(void *) {
 
 void requestEncode(bool snapshot) {
   if (!g_cameraOk || g_encBusy || g_encReady) return;
-  EncJob j{snapshot ? kSnapshotQuality : g_rate.quality(), snapshot, g_res};
+  EncJob j{snapshot ? kSnapshotQuality : g_rate.quality(), snapshot, snapshot && g_snapRaw, snapshot ? g_snapRes : g_res};
   g_encBusy = true;
   if (xQueueSend(g_encReq, &j, 0) != pdTRUE) g_encBusy = false;
 }
@@ -428,6 +507,7 @@ void finishFrame() {
 void stopViewer(const char *why) {
   if (g_viewer < 0) return;
   Serial.printf("stream: stopped (%s)\n", why);
+  setPeerRate(g_dev[g_viewer].mac, 0); // heartbeats and commands go at the most robust rate
   g_viewer = -1;
   g_streaming = false;
   g_snapPending = false;
@@ -438,8 +518,7 @@ void stopViewer(const char *why) {
 void sendChunk(uint16_t i) {
   size_t off, n;
   if (!chunkSlice(g_out.len, i, off, n)) return;
-  ChunkHdr h{g_out.id, i, g_out.count, (uint8_t)(g_out.snapshot ? kChunkSnapshot : 0), (uint8_t)g_out.res,
-             (uint32_t)g_out.len, g_out.crc};
+  ChunkHdr h{g_out.id, i, g_out.count, g_out.flags, (uint8_t)g_out.res, (uint32_t)g_out.len, g_out.crc};
   uint8_t pkt[kEspNowMax];
   if (!send(g_dev[g_viewer].mac, pkt, encodeChunk(h, g_out.jpg + off, n, pkt, sizeof(pkt)), TxKind::Chunk, i)) {
     // the radio queue is full: try this chunk again on the next pass
@@ -457,6 +536,7 @@ void streamTick(uint32_t now) {
     uint8_t *buf = g_encBuf;
     size_t len = g_encLen;
     bool snap = g_encSnapshot;
+    bool raw = g_encRaw;
     Res res = g_encRes;
     g_encBuf = nullptr;
     g_encReady = false;
@@ -471,9 +551,14 @@ void streamTick(uint32_t now) {
       g_out.crc = crc32(buf, len);
       g_out.res = res;
       g_out.snapshot = snap;
+      g_out.flags = (uint8_t)((snap ? kChunkSnapshot : 0) | (raw ? kChunkRaw : 0) | (raw && g_yuv ? kChunkYuv : 0));
       g_out.sending = true;
       g_out.started = now;
-      if (snap) g_snapPending = false;
+      if (snap) {
+        g_snapPending = false;
+        Serial.printf("snapshot: %dx%d %s, %u bytes\n", resWidth(res), resHeight(res), raw ? "raw" : "JPEG",
+                      (unsigned)len);
+      }
     } else {
       free(buf);
     }
@@ -519,10 +604,35 @@ void streamTick(uint32_t now) {
   // capture the next frame while the current one is on its way
   if (g_snapPending && !g_out.jpg && !g_encBusy && !g_encReady) {
     requestEncode(true);
-  } else if (g_streaming && !g_snapPending && (int32_t)(now - g_nextCaptureAt) >= 0 && !g_encBusy && !g_encReady &&
-             (!g_out.jpg || !g_out.sending)) {
+  } else if (g_streaming && !g_snapPending && (int32_t)(now - g_nextCaptureAt) >= 0 && !g_encBusy && !g_encReady) {
     requestEncode(false);
     g_nextCaptureAt = now + g_rate.frameIntervalMs();
+  }
+}
+
+// Auto radio rate: one decision per kRateWindow chunk results.
+void radioTick() {
+  if (g_viewer < 0 || !g_streaming) return;
+  uint16_t results, fails;
+  portENTER_CRITICAL(&g_txMux);
+  results = g_chunkResults;
+  fails = g_chunkFails;
+  if (results >= kRateWindow) g_chunkResults = g_chunkFails = 0;
+  portEXIT_CRITICAL(&g_txMux);
+  if (results < kRateWindow || g_radioMode != RadioMode::Auto) return;
+  int idx = g_rateIdx;
+  if (fails * 100 > results * kRateFailPct) {
+    g_cleanWindows = 0;
+    if (idx > 0) --idx;
+  } else if (fails == 0 && ++g_cleanWindows >= kRateCleanWindows) {
+    g_cleanWindows = 0;
+    if (idx < kRateCount - 1) ++idx;
+  }
+  if (idx != g_rateIdx) {
+    g_rateIdx = idx;
+    setPeerRate(g_dev[g_viewer].mac, idx);
+    Serial.printf("radio: %u Mbit/s (%u of %u chunks failed)\n", (unsigned)kRates[idx].mbps, (unsigned)fails,
+                  (unsigned)results);
   }
 }
 
@@ -555,12 +665,19 @@ void startStream(int di, Res res, uint8_t quality) {
   g_streaming = true;
   g_res = res;
   g_maxQ = quality ? quality : kDefaultQuality;
-  g_rate.begin(g_maxQ, res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+  g_rate.begin(g_maxQ, maxFps(res));
   g_nextCaptureAt = millis();
+  g_rateIdx = rateForMode(g_radioMode);
+  g_cleanWindows = 0;
+  portENTER_CRITICAL(&g_txMux);
+  g_chunkResults = g_chunkFails = 0;
+  portEXIT_CRITICAL(&g_txMux);
+  setPeerRate(g_dev[di].mac, g_rateIdx);
   char m[18];
   macStr(g_dev[di].mac, m);
-  Serial.printf("stream: to %s (%s), %dx%d\n", g_dev[di].nick[0] ? g_dev[di].nick : "device", m, resWidth(res),
-                resHeight(res));
+  Serial.printf("stream: to %s (%s), %dx%d, quality up to %u, radio %u Mbit/s\n",
+                g_dev[di].nick[0] ? g_dev[di].nick : "device", m, resWidth(res), resHeight(res), (unsigned)g_maxQ,
+                (unsigned)kRates[g_rateIdx].mbps);
 }
 
 void handleCmd(int di, const Cmd &c) {
@@ -569,32 +686,45 @@ void handleCmd(int di, const Cmd &c) {
   case CmdId::Start:
     if (!g_cameraOk) return reply(di, c, CmdStatus::Failed);
     if (other) return reply(di, c, CmdStatus::Busy);
-    startStream(di, c.arg0 == (uint8_t)Res::Qqvga ? Res::Qqvga : Res::Qvga, c.arg1 > 95 ? 95 : c.arg1);
+    startStream(di, validRes(c.arg0) ? (Res)c.arg0 : Res::Qvga, c.arg1 > 95 ? 95 : c.arg1);
     return reply(di, c, CmdStatus::Ok);
   case CmdId::Stop:
     if (g_viewer == di) stopViewer("device asked");
     return reply(di, c, CmdStatus::Ok);
   case CmdId::SetRes:
     if (other) return reply(di, c, CmdStatus::Busy);
-    g_res = c.arg0 == (uint8_t)Res::Qqvga ? Res::Qqvga : Res::Qvga;
-    g_rate.setLimits(g_maxQ, g_res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+    g_res = validRes(c.arg0) ? (Res)c.arg0 : Res::Qvga;
+    g_rate.setLimits(g_maxQ, maxFps(g_res));
     return reply(di, c, CmdStatus::Ok);
   case CmdId::SetQuality:
     if (other) return reply(di, c, CmdStatus::Busy);
     g_maxQ = c.arg0 < RateControl::kMinQuality ? RateControl::kMinQuality : c.arg0 > 95 ? 95 : c.arg0;
-    g_rate.setLimits(g_maxQ, g_res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+    g_rate.setLimits(g_maxQ, maxFps(g_res));
     return reply(di, c, CmdStatus::Ok);
   case CmdId::Snapshot:
     if (!g_cameraOk) return reply(di, c, CmdStatus::Failed);
     if (other || g_snapPending || (g_out.jpg && g_out.snapshot)) return reply(di, c, CmdStatus::Busy);
     g_viewer = di; // a snapshot while not streaming makes this device the viewer until it is delivered
+    g_snapRes = validRes(c.arg0) ? (Res)c.arg0 : Res::Vga;
+    g_snapRaw = c.arg1 == (uint8_t)SnapFormat::Raw;
     g_snapPending = true;
+    if (!g_streaming) setPeerRate(g_dev[di].mac, rateForMode(g_radioMode));
     return reply(di, c, CmdStatus::Ok);
   case CmdId::SetFlip:
     if (other) return reply(di, c, CmdStatus::Busy);
     g_wantVflip = (c.arg0 & 1) != 0;
     g_wantMirror = (c.arg0 & 2) != 0;
     g_prefs.putUChar("flip", c.arg0 & 3);
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::SetRadio:
+    if (other) return reply(di, c, CmdStatus::Busy);
+    g_radioMode = c.arg0 < kRadioModeCount ? (RadioMode)c.arg0 : RadioMode::Auto;
+    g_prefs.putUChar("radio", (uint8_t)g_radioMode);
+    if (g_viewer == di && (g_streaming || g_snapPending || g_out.jpg)) {
+      g_rateIdx = rateForMode(g_radioMode);
+      g_cleanWindows = 0;
+      setPeerRate(g_dev[di].mac, g_rateIdx);
+    }
     return reply(di, c, CmdStatus::Ok);
   }
   reply(di, c, CmdStatus::Unknown);
@@ -608,7 +738,7 @@ void handlePairReq(const PairReq &p, uint32_t now) {
   memcpy(ack.mac, g_mac, 6);
   int ti = findTrusted(p.mac);
   bool open = g_nTrusted == 0 || (int32_t)(g_pairOpenUntil - now) > 0;
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   if (!open) {
     ack.status = (uint8_t)PairStatus::Closed;
     Serial.println("pair: refused - press BOOT on the node to allow pairing for 5 minutes");
@@ -814,16 +944,22 @@ void setup() {
   uint8_t flip = g_prefs.getUChar("flip", 0);
   g_wantVflip = (flip & 1) != 0;
   g_wantMirror = (flip & 2) != 0;
+  uint8_t radio = g_prefs.getUChar("radio", 0);
+  g_radioMode = radio < kRadioModeCount ? (RadioMode)radio : RadioMode::Auto;
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   esp_wifi_set_ps(WIFI_PS_NONE); // radio always listening: lower latency
+  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20); // the 802.11n stream rates are HT20
   esp_wifi_get_mac(WIFI_IF_STA, g_mac);
   String name = g_prefs.isKey("name") ? g_prefs.getString("name", "") : String();
   if (name.length()) strlcpy(g_name, name.c_str(), sizeof(g_name));
   else snprintf(g_name, sizeof(g_name), "Cam-%02X%02X", g_mac[4], g_mac[5]);
 
-  g_rx = xQueueCreate(24, sizeof(Rx));
+  // the receive queue holds whole ESP-NOW v2 packets: keep it in PSRAM
+  static StaticQueue_t rxq;
+  auto *rxStore = static_cast<uint8_t *>(heap_caps_malloc((size_t)kRxDepth * sizeof(Rx), MALLOC_CAP_SPIRAM));
+  g_rx = rxStore ? xQueueCreateStatic(kRxDepth, sizeof(Rx), rxStore, &rxq) : xQueueCreate(8, sizeof(Rx));
   g_encReq = xQueueCreate(1, sizeof(EncJob));
   if (esp_now_init() != ESP_OK) {
     Serial.println("espnow: init failed");
@@ -835,7 +971,8 @@ void setup() {
     for (int i = 0; i < g_nTrusted; ++i) setPeer(g_trusted[i].mac, g_trusted[i].key);
   }
   g_cameraOk = cameraInit();
-  if (g_cameraOk) xTaskCreatePinnedToCore(encTask, "enc", 6144, nullptr, 2, nullptr, 1);
+  // core 0: the loop (core 1) keeps sending while a frame is encoded
+  if (g_cameraOk) xTaskCreatePinnedToCore(encTask, "enc", 6144, nullptr, 1, nullptr, 0);
   g_pairOpenUntil = millis() + kPairWindowMs;
   g_scan.begin(millis());
   char m[18];
@@ -857,5 +994,6 @@ void loop() {
   scanTick(now);
   devicesTick(now);
   streamTick(now);
+  radioTick();
   ledTick(now);
 }
