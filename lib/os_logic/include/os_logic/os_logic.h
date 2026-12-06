@@ -26,3 +26,6 @@
 #include "os_logic/spectrum.h"
 #include "os_logic/lrc.h"
 #include "os_logic/icy.h"
+#include "os_logic/playlistfile.h"
+#include "os_logic/stations.h"
+#include "os_logic/adts.h"
