@@ -13,6 +13,7 @@
 #include <atomic>
 
 #include "EventBus.h"
+#include "Log.h"
 #include "Settings.h"
 #include "Storage.h"
 #include "SystemState.h"
@@ -357,10 +358,10 @@ void doGet(const NetRequest &r) {
   }
   esp_http_client_config_t cfg = {};
   cfg.url = r.url;
-  cfg.timeout_ms = 10000;
+  cfg.timeout_ms = r.arg > 0 ? r.arg : 10000;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
   cfg.max_redirection_count = 5;
-  cfg.buffer_size = 2048;
+  cfg.buffer_size = 1024;
   cfg.buffer_size_tx = 1024;
   // "Mobile" gets the phone layout from sites that check for it, without
   // claiming to be a full browser (which tends to bring script-only pages)
@@ -374,19 +375,33 @@ void doGet(const NetRequest &r) {
     // no WebP/AVIF: image CDNs choose the format from Accept, and only JPEG/PNG can be shown
     esp_http_client_set_header(c, "Accept",
                                "text/html,application/xhtml+xml,application/json;q=0.9,image/png,image/jpeg;q=0.8,*/*;q=0.5");
+    if (r.authName && r.authName[0] && r.authVal && r.authVal[0])
+      esp_http_client_set_header(c, r.authName, r.authVal);
     for (int redirects = 0; redirects <= 5; ++redirects) {
       esp_err_t err = esp_http_client_open(c, 0);
       if (err != ESP_OK) {
-        status = (err == ESP_ERR_HTTP_CONNECT) ? NetService::kErrConnect
-                 : (err == ESP_ERR_TIMEOUT || err == ESP_ERR_HTTP_EAGAIN) ? NetService::kErrTimeout
-                                                                          : NetService::kErrTls;
+        size_t intFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        size_t intBlk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        Log::printf("net: GET open failed err=0x%x int=%u blk=%u\n", (unsigned)err, (unsigned)intFree, (unsigned)intBlk);
+        status = (intBlk < 24 * 1024)                                          ? NetService::kErrNoMem
+                 : (err == ESP_ERR_HTTP_CONNECT)                               ? NetService::kErrConnect
+                 : (err == ESP_ERR_TIMEOUT || err == ESP_ERR_HTTP_EAGAIN)      ? NetService::kErrTimeout
+                                                                               : NetService::kErrTls;
         break;
       }
       int64_t clen = esp_http_client_fetch_headers(c);
-      (void)clen;
+      if (clen < 0) {
+        status = NetService::kErrTimeout;
+        esp_http_client_close(c);
+        break;
+      }
       int code = esp_http_client_get_status_code(c);
       if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-        esp_http_client_set_redirection(c);
+        if (esp_http_client_set_redirection(c) != ESP_OK) {
+          status = code;
+          esp_http_client_close(c);
+          break;
+        }
         esp_http_client_close(c);
         status = code;
         continue;
@@ -458,6 +473,121 @@ void doGet(const NetRequest &r) {
   postNet(r.requestId, status, kindFlags, body, got);
 }
 
+void doPost(const NetRequest &r) {
+  if (s_cancelId.load() == r.requestId) {
+    postNet(r.requestId, NetService::kErrCancelled, (int32_t)r.kind, nullptr, 0);
+    return;
+  }
+  if (!r.url || strncmp(r.url, "http", 4) != 0 || !r.body) {
+    postNet(r.requestId, NetService::kErrBadUrl, (int32_t)r.kind, nullptr, 0);
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    postNet(r.requestId, NetService::kErrNoWifi, (int32_t)r.kind, nullptr, 0);
+    return;
+  }
+  SystemState::update([](SystemStateData &d) { d.netBusy = true; });
+  size_t cap = r.maxBytes ? r.maxBytes : 64 * 1024;
+  char *resp = static_cast<char *>(heap_caps_malloc(cap + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!resp) {
+    SystemState::update([](SystemStateData &d) { d.netBusy = false; });
+    postNet(r.requestId, NetService::kErrNoMem, (int32_t)r.kind, nullptr, 0);
+    return;
+  }
+  esp_http_client_config_t cfg = {};
+  cfg.url = r.url;
+  cfg.method = HTTP_METHOD_POST;
+  cfg.timeout_ms = r.arg > 0 ? r.arg : 30000;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;
+  cfg.max_redirection_count = 3;
+  cfg.buffer_size = 1024;
+  cfg.buffer_size_tx = 1024;
+  cfg.user_agent = "PocketlumeOS/1.0";
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  int32_t status = NetService::kErrConnect;
+  size_t got = 0;
+  bool truncated = false;
+  if (c) {
+    esp_http_client_set_header(c, "Content-Type", "application/json");
+    esp_http_client_set_header(c, "Accept", "application/json");
+    esp_http_client_set_header(c, "Accept-Encoding", "identity");
+    if (r.authName && r.authName[0] && r.authVal && r.authVal[0])
+      esp_http_client_set_header(c, r.authName, r.authVal);
+    size_t bodyLen = strlen(r.body);
+    esp_err_t err = esp_http_client_open(c, (int)bodyLen);
+    if (err != ESP_OK) {
+      size_t intFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      size_t intBlk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+      Log::printf("net: POST open failed err=0x%x int=%u blk=%u\n", (unsigned)err, (unsigned)intFree, (unsigned)intBlk);
+      status = (intBlk < 24 * 1024)                                          ? NetService::kErrNoMem
+               : (err == ESP_ERR_HTTP_CONNECT)                               ? NetService::kErrConnect
+               : (err == ESP_ERR_TIMEOUT || err == ESP_ERR_HTTP_EAGAIN)      ? NetService::kErrTimeout
+                                                                             : NetService::kErrTls;
+    } else {
+      size_t sent = 0;
+      bool writeOk = true;
+      while (sent < bodyLen) {
+        if (s_cancelId.load() == r.requestId) {
+          status = NetService::kErrCancelled;
+          writeOk = false;
+          break;
+        }
+        int w = esp_http_client_write(c, r.body + sent, (int)(bodyLen - sent));
+        if (w <= 0) {
+          status = NetService::kErrTimeout;
+          writeOk = false;
+          break;
+        }
+        sent += (size_t)w;
+      }
+      if (writeOk) {
+        int64_t clen = esp_http_client_fetch_headers(c);
+        if (clen < 0) {
+          status = NetService::kErrTimeout;
+        } else {
+          status = esp_http_client_get_status_code(c);
+          for (;;) {
+            if (s_cancelId.load() == r.requestId) {
+              status = NetService::kErrCancelled;
+              break;
+            }
+            if (got >= cap) {
+              char scratch[64];
+              if (esp_http_client_read(c, scratch, sizeof(scratch)) > 0) truncated = true;
+              break;
+            }
+            int rd = esp_http_client_read(c, resp + got, (int)(cap - got));
+            if (rd < 0) {
+              status = NetService::kErrTimeout;
+              break;
+            }
+            if (rd == 0) {
+              if (esp_http_client_is_complete_data_received(c)) break;
+              if (esp_http_client_get_errno(c) == 11 /*EAGAIN*/) {
+                vTaskDelay(pdMS_TO_TICKS(5));
+                continue;
+              }
+              break;
+            }
+            got += (size_t)rd;
+          }
+        }
+      }
+      esp_http_client_close(c);
+    }
+    esp_http_client_cleanup(c);
+  }
+  resp[got] = 0;
+  SystemState::update([](SystemStateData &d) { d.netBusy = false; });
+  int32_t kindFlags = (int32_t)r.kind | (truncated ? NetService::kTruncatedFlag : 0);
+  if (status < 0) {
+    heap_caps_free(resp);
+    postNet(r.requestId, status, kindFlags, nullptr, 0);
+    return;
+  }
+  postNet(r.requestId, status, kindFlags, resp, got);
+}
+
 // ---------------------------------------------------------------- ping
 struct PingCtx {
   SemaphoreHandle_t done;
@@ -527,9 +657,18 @@ void doPing(const NetRequest &r) {
   EventBus::postUi(ev, 20);
 }
 
+void freeRequest(NetRequest &r) {
+  if (r.url) heap_caps_free(r.url);
+  if (r.body) heap_caps_free(r.body);
+  if (r.authName) heap_caps_free(r.authName);
+  if (r.authVal) heap_caps_free(r.authVal);
+  r.url = r.body = r.authName = r.authVal = nullptr;
+}
+
 void handle(NetRequest &r) {
   switch (r.op) {
   case NetOp::Get: doGet(r); break;
+  case NetOp::Post: doPost(r); break;
   case NetOp::Scan:
     s_userScan = true;
     if (s_state == WState::Connected) {
@@ -542,7 +681,6 @@ void handle(NetRequest &r) {
     }
     break;
   case NetOp::Connect: {
-    WifiStore::add(r.ssid, r.pass);
     s_enabled = true;
     WiFi.disconnect(false, false);
     Candidate c;
@@ -580,12 +718,12 @@ void handle(NetRequest &r) {
   case NetOp::SyncTime: TimeService::syncNow(); break;
   case NetOp::Cancel: s_cancelId.store((uint32_t)r.arg); break;
   }
-  if (r.url) heap_caps_free(r.url);
+  freeRequest(r);
 }
 
 bool enqueue(NetRequest &r) {
   if (xQueueSend(EventBus::netQueue(), &r, pdMS_TO_TICKS(20)) == pdTRUE) return true;
-  if (r.url) heap_caps_free(r.url);
+  freeRequest(r);
   return false;
 }
 } // namespace
@@ -626,6 +764,43 @@ uint32_t get(const char *url, ParseKind kind, uint32_t maxBytes) {
   return enqueue(r) ? r.requestId : 0;
 }
 
+uint32_t getAuth(const char *url, const char *authName, const char *authVal, ParseKind kind, uint32_t maxBytes,
+                 uint32_t timeoutMs) {
+  NetRequest r = {};
+  r.op = NetOp::Get;
+  r.kind = kind;
+  r.maxBytes = maxBytes;
+  r.arg = (int32_t)timeoutMs;
+  r.requestId = EventBus::newRequestId();
+  r.url = EventBus::dupString(url);
+  if (authName && authName[0]) r.authName = EventBus::dupString(authName);
+  if (authVal && authVal[0]) r.authVal = EventBus::dupString(authVal);
+  if (!r.url) {
+    freeRequest(r);
+    return 0;
+  }
+  return enqueue(r) ? r.requestId : 0;
+}
+
+uint32_t postJson(const char *url, const char *authName, const char *authVal, const char *jsonBody, uint32_t maxBytes,
+                  uint32_t timeoutMs) {
+  NetRequest r = {};
+  r.op = NetOp::Post;
+  r.kind = ParseKind::Json;
+  r.maxBytes = maxBytes;
+  r.arg = (int32_t)timeoutMs;
+  r.requestId = EventBus::newRequestId();
+  r.url = EventBus::dupString(url);
+  r.body = EventBus::dupString(jsonBody);
+  if (authName && authName[0]) r.authName = EventBus::dupString(authName);
+  if (authVal && authVal[0]) r.authVal = EventBus::dupString(authVal);
+  if (!r.url || !r.body) {
+    freeRequest(r);
+    return 0;
+  }
+  return enqueue(r) ? r.requestId : 0;
+}
+
 void scan() {
   NetRequest r = {};
   r.op = NetOp::Scan;
@@ -633,6 +808,7 @@ void scan() {
 }
 
 void connect(const char *ssid, const char *pass) {
+  WifiStore::add(ssid, pass ? pass : "");
   NetRequest r = {};
   r.op = NetOp::Connect;
   strlcpy(r.ssid, ssid, sizeof(r.ssid));

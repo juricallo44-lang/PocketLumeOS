@@ -51,6 +51,7 @@ jobs:
         run: |
           mkdir dist
           cp .pio/build/es3c35p/PocketlumeOS.factory.bin dist/PocketlumeOS_ES3C35P.bin
+          cp .pio/build/es3c35p/PocketlumeOS.bin dist/PocketlumeOS_ES3C35P_ota.bin
           cp camera_node/.pio/build/camera_node/firmware.factory.bin dist/PocketlumeOS_CameraNode.bin
           (cd dist && sha256sum *.bin > SHA256SUMS.txt)
           ls -l dist

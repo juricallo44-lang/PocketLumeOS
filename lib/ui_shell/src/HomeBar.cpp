@@ -43,7 +43,8 @@ void barEvent(lv_event_t *e) {
     if (s_start.y - p.y > 24) {
       s_fired = true;
       lv_indev_wait_release(in);
-      Recents::open();
+      if (!AppManager::atHome() && !Recents::isOpen() && !ControlCenter::isOpen()) goHomeAction();
+      else Recents::open();
     } else if (s_start.x - p.x > 50 && abs(p.y - s_start.y) < 30) {
       s_fired = true;
       lv_indev_wait_release(in);

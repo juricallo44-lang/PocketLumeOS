@@ -27,6 +27,15 @@ lv_obj_t *s_clock = nullptr;
 lv_timer_t *s_tick = nullptr;
 int s_alarmIdx = -1;
 void (*s_onAccepted)(bool sip) = nullptr;
+void (*s_onPillTap)(bool sip) = nullptr;
+
+// Compact Dynamic Island pill for an ongoing call while outside the Phone app
+lv_obj_t *s_pill = nullptr;
+lv_obj_t *s_pillName = nullptr;
+lv_obj_t *s_pillTime = nullptr;
+lv_timer_t *s_pillTick = nullptr;
+uint32_t s_pillStartMs = 0;
+bool s_pillSip = false;
 
 void stopFeedback() {
   AudioService::stop();
@@ -201,16 +210,6 @@ void sipDeclineCb(lv_event_t *) {
   SipService::decline();
   close();
 }
-
-void callButtons(lv_event_cb_t decline, lv_event_cb_t accept) {
-  lv_obj_t *dc = bigButton(s_root, LV_SYMBOL_CLOSE " Decline", false, decline);
-  lv_obj_set_style_bg_color(dc, Theme::pal().error, 0);
-  lv_obj_set_style_text_color(dc, lv_color_white(), 0);
-  lv_obj_align(dc, LV_ALIGN_BOTTOM_LEFT, 16, -40);
-  lv_obj_t *ac = bigButton(s_root, LV_SYMBOL_CALL " Accept", true, accept);
-  lv_obj_set_style_bg_color(ac, Theme::pal().success, 0);
-  lv_obj_align(ac, LV_ALIGN_BOTTOM_RIGHT, -16, -40);
-}
 } // namespace
 
 namespace Overlays {
@@ -236,6 +235,123 @@ void showTimerDone() {
   lv_obj_align(ok, LV_ALIGN_BOTTOM_RIGHT, -16, -40);
 }
 
+lv_obj_t *islandBtn(lv_obj_t *parent, const char *sym, uint32_t hexBg, lv_event_cb_t cb) {
+  lv_obj_t *b = lv_btn_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, 42, 42);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(b, lv_color_hex(hexBg), 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_70, LV_STATE_PRESSED);
+  lv_obj_t *l = lv_label_create(b);
+  lv_label_set_text(l, sym);
+  lv_obj_set_style_text_color(l, lv_color_white(), 0);
+  lv_obj_set_style_text_font(l, Theme::font16(), 0);
+  lv_obj_center(l);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  return b;
+}
+
+// iPhone-style Dynamic Island incoming call banner at top-center of lv_layer_sys()
+void buildCallIsland(const char *name, const char *subtitle, lv_event_cb_t decline, lv_event_cb_t accept) {
+  if (s_root) close();
+  Power::keepAwake(true);
+  Display::setScreenOff(false);
+  Display::setBacklight(100);
+
+  s_root = lv_obj_create(lv_layer_sys());
+  lv_obj_remove_style_all(s_root);
+  lv_obj_set_style_bg_color(s_root, lv_color_hex(0x0B0B0D), 0);
+  lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(s_root, 30, 0);
+  lv_obj_set_style_border_width(s_root, 1, 0);
+  lv_obj_set_style_border_color(s_root, lv_color_hex(0x2A2A32), 0);
+  lv_obj_set_style_shadow_width(s_root, 18, 0);
+  lv_obj_set_style_shadow_color(s_root, lv_color_black(), 0);
+  lv_obj_set_style_shadow_opa(s_root, LV_OPA_60, 0);
+  lv_obj_set_style_pad_hor(s_root, 12, 0);
+  lv_obj_set_style_pad_ver(s_root, 10, 0);
+  lv_obj_set_style_pad_column(s_root, 10, 0);
+  lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_flex_flow(s_root, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(s_root, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_size(s_root, 304, 76);
+  lv_obj_align(s_root, LV_ALIGN_TOP_MID, 0, 6);
+
+  // Pulsing green phone badge
+  lv_obj_t *badge = lv_obj_create(s_root);
+  lv_obj_remove_style_all(badge);
+  lv_obj_set_size(badge, 42, 42);
+  lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(badge, lv_color_hex(0x163D26), 0);
+  lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(badge, 2, 0);
+  lv_obj_set_style_border_color(badge, lv_color_hex(0x2ECC71), 0);
+  lv_obj_clear_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t *ph = lv_label_create(badge);
+  lv_label_set_text(ph, LV_SYMBOL_CALL);
+  lv_obj_set_style_text_color(ph, lv_color_hex(0x2ECC71), 0);
+  lv_obj_set_style_text_font(ph, Theme::font16(), 0);
+  lv_obj_center(ph);
+
+  lv_anim_t pa;
+  lv_anim_init(&pa);
+  lv_anim_set_var(&pa, badge);
+  lv_anim_set_values(&pa, 130, 255);
+  lv_anim_set_time(&pa, 600);
+  lv_anim_set_playback_time(&pa, 600);
+  lv_anim_set_repeat_count(&pa, LV_ANIM_REPEAT_INFINITE);
+  lv_anim_set_exec_cb(&pa, [](void *o, int32_t v) {
+    lv_obj_set_style_border_opa(static_cast<lv_obj_t *>(o), (lv_opa_t)v, 0);
+  });
+  lv_anim_start(&pa);
+
+  // Caller info column
+  lv_obj_t *info = Ui::plain(s_root);
+  lv_obj_set_flex_grow(info, 1);
+  lv_obj_set_size(info, 10, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(info, 2, 0);
+  lv_obj_t *nl = lv_label_create(info);
+  lv_label_set_text(nl, name && name[0] ? name : "Unknown");
+  lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(nl, lv_pct(100));
+  lv_obj_set_style_text_color(nl, lv_color_white(), 0);
+  lv_obj_set_style_text_font(nl, Theme::font16(), 0);
+  lv_obj_t *sl = lv_label_create(info);
+  lv_label_set_text(sl, subtitle ? subtitle : "Incoming call");
+  lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(sl, lv_pct(100));
+  lv_obj_set_style_text_color(sl, lv_color_hex(0x9E9EA8), 0);
+  lv_obj_set_style_text_font(sl, Theme::font12(), 0);
+
+  // Decline & Accept circular buttons
+  islandBtn(s_root, LV_SYMBOL_CLOSE, 0xE53935, decline);
+  islandBtn(s_root, LV_SYMBOL_CALL, 0x2ECC71, accept);
+
+  // Smooth spring-in animation from top pill
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, s_root);
+  lv_anim_set_values(&a, -80, 6);
+  lv_anim_set_time(&a, 240);
+  lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+  lv_anim_set_exec_cb(&a, [](void *o, int32_t v) { lv_obj_set_y(static_cast<lv_obj_t *>(o), (lv_coord_t)v); });
+  lv_anim_start(&a);
+}
+
+void updatePillTime(lv_timer_t *) {
+  if (!s_pillTime) return;
+  if (!s_pillStartMs) {
+    lv_label_set_text(s_pillTime, "Calling...");
+    return;
+  }
+  uint32_t sec = (lv_tick_get() - s_pillStartMs) / 1000;
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%02lu:%02lu", (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+  lv_label_set_text(s_pillTime, buf);
+}
+
 void showIncomingCall(const uint8_t mac[6], const char *nick) {
   char name[48];
   Contact c;
@@ -243,29 +359,19 @@ void showIncomingCall(const uint8_t mac[6], const char *nick) {
   else if (nick && nick[0]) strlcpy(name, nick, sizeof(name));
   else macToStr(mac, name);
   if (s_kind == Kind::Alarm) stopFeedback();
-  frame(IconId::Phone, name, "Intercom call", false);
+  buildCallIsland(name, "Intercom call", declineCb, acceptCb);
   s_kind = Kind::Call;
   AudioService::loopSequence(SoundId::Ringtone);
   LedService::set(LedService::Layer::Call, LedService::Effect::Pulse, 40, 220, 120, 800);
-  callButtons(declineCb, acceptCb);
 }
 
 void showIncomingSip(const char *name, const char *address) {
   if (s_kind == Kind::Alarm) stopFeedback();
-  frame(IconId::Phone, name && name[0] ? name : "Unknown caller", "Internet call", false);
+  const char *sub = (address && address[0] && strcmp(address, name ? name : "")) ? address : "Linphone call";
+  buildCallIsland(name && name[0] ? name : "Unknown caller", sub, sipDeclineCb, sipAcceptCb);
   s_kind = Kind::SipCall;
-  if (address && address[0] && strcmp(address, name ? name : "")) {
-    lv_obj_t *a = lv_label_create(s_root);
-    lv_obj_add_style(a, Theme::small(), 0);
-    lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(a, 290);
-    lv_obj_set_style_text_align(a, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(a, address);
-    lv_obj_align(a, LV_ALIGN_TOP_MID, 0, 374);
-  }
   AudioService::loopSequence(SoundId::Ringtone);
   LedService::set(LedService::Layer::Call, LedService::Effect::Pulse, 40, 220, 120, 800);
-  callButtons(sipDeclineCb, sipAcceptCb);
 }
 
 void hideCall() {
@@ -280,8 +386,68 @@ void hideSipCall() {
   close();
 }
 
+void setLiveCallPill(bool visible, const char *name, uint32_t connectedMs, bool sip) {
+  if (!visible) {
+    if (s_pillTick) {
+      lv_timer_del(s_pillTick);
+      s_pillTick = nullptr;
+    }
+    if (s_pill) {
+      lv_obj_del_async(s_pill);
+      s_pill = s_pillName = s_pillTime = nullptr;
+    }
+    return;
+  }
+  s_pillStartMs = connectedMs;
+  s_pillSip = sip;
+  if (!s_pill) {
+    s_pill = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(s_pill);
+    lv_obj_set_size(s_pill, 214, 28);
+    lv_obj_align(s_pill, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_set_style_bg_color(s_pill, lv_color_hex(0x0B0B0D), 0);
+    lv_obj_set_style_bg_opa(s_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(s_pill, 1, 0);
+    lv_obj_set_style_border_color(s_pill, lv_color_hex(0x2A2A32), 0);
+    lv_obj_set_style_pad_hor(s_pill, 10, 0);
+    lv_obj_set_style_pad_column(s_pill, 6, 0);
+    lv_obj_set_flex_flow(s_pill, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(s_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_pill, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *ic = lv_label_create(s_pill);
+    lv_label_set_text(ic, LV_SYMBOL_CALL);
+    lv_obj_set_style_text_color(ic, lv_color_hex(0x2ECC71), 0);
+    lv_obj_set_style_text_font(ic, Theme::font12(), 0);
+
+    s_pillName = lv_label_create(s_pill);
+    lv_label_set_long_mode(s_pillName, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(s_pillName, 1);
+    lv_obj_set_width(s_pillName, 10);
+    lv_obj_set_style_text_color(s_pillName, lv_color_white(), 0);
+    lv_obj_set_style_text_font(s_pillName, Theme::font12(), 0);
+
+    s_pillTime = lv_label_create(s_pill);
+    lv_obj_set_style_text_color(s_pillTime, lv_color_hex(0x2ECC71), 0);
+    lv_obj_set_style_text_font(s_pillTime, Theme::font12(), 0);
+
+    lv_obj_add_event_cb(
+        s_pill,
+        [](lv_event_t *) {
+          if (s_onPillTap) s_onPillTap(s_pillSip);
+        },
+        LV_EVENT_CLICKED, nullptr);
+    s_pillTick = lv_timer_create(updatePillTime, 1000, nullptr);
+  }
+  lv_label_set_text(s_pillName, name && name[0] ? name : "On call");
+  updatePillTime(nullptr);
+}
+
 bool active() { return s_kind != Kind::None; }
 
 void setOnCallAccepted(void (*cb)(bool sip)) { s_onAccepted = cb; }
+void setOnPillTapped(void (*cb)(bool sip)) { s_onPillTap = cb; }
 
 } // namespace Overlays

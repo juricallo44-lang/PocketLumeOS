@@ -12,9 +12,11 @@
 #include "MessageStores.h"
 #include "Notifications.h"
 #include "Settings.h"
+#include "SipService.h"
 #include "TimeService.h"
 #include "Toast.h"
 #include "os_logic/misc.h"
+#include "os_logic/sip.h"
 
 namespace {
 constexpr int kLoad = 60;
@@ -69,6 +71,7 @@ class MessagesApp : public AppBase {
 public:
   ~MessagesApp() override {
     if (msgs_) heap_caps_free(msgs_);
+    if (sipMsgs_) heap_caps_free(sipMsgs_);
   }
   AppId id() const override { return AppId::Messages; }
   const char *title() const override { return "Messages"; }
@@ -76,6 +79,7 @@ public:
   void onCreate(lv_obj_t *root, const Intent &in) override {
     root_ = root;
     msgs_ = static_cast<ChatMessage *>(heap_caps_calloc(kLoad, sizeof(ChatMessage), MALLOC_CAP_SPIRAM));
+    sipMsgs_ = static_cast<SipChatMsg *>(heap_caps_calloc(kLoad, sizeof(SipChatMsg), MALLOC_CAP_SPIRAM));
     hdr_ = Ui::header(root, "Messages", LV_SYMBOL_EDIT, [](void *ud) { static_cast<MessagesApp *>(ud)->newMessage(); }, this);
     body_ = Ui::body(root);
     peerTimer_ = lv_timer_create([](lv_timer_t *t) { static_cast<MessagesApp *>(t->user_data)->onPeerTick(); }, 10000, this);
@@ -88,7 +92,8 @@ public:
   void onResume() override {
     NotificationCenter::clearApp("Messages");
     if (conv_) {
-      ChatStore::markRead(cur_);
+      if (isSip_) SipChatStore::markRead(curSip_);
+      else ChatStore::markRead(cur_);
       reloadConversation();
     } else {
       showThreads();
@@ -113,7 +118,7 @@ public:
     case EventType::ChatMessage: {
       const ChatMessage *m = static_cast<const ChatMessage *>(ev.payload);
       if (!m) return;
-      if (conv_ && inThisThread(*m)) {
+      if (conv_ && !isSip_ && inThisThread(*m)) {
         ChatStore::markRead(cur_);
         addBubble(*m);
         scrollToEnd();
@@ -124,11 +129,39 @@ public:
     }
     case EventType::ChatAck: {
       const uint8_t *mac = static_cast<const uint8_t *>(ev.payload);
-      if (!conv_ || !mac || memcmp(mac, cur_, 6)) return;
+      if (!conv_ || isSip_ || !mac || memcmp(mac, cur_, 6)) return;
       for (int i = 0; i < nBub_; ++i)
         if (bubSeq_[i] == (uint32_t)ev.i0) setTick(i, ev.i1 ? 1 : 2);
       break;
     }
+    case EventType::SipMessage: {
+      const SipService::TextMsg *m = static_cast<const SipService::TextMsg *>(ev.payload);
+      if (!m) return;
+      if (conv_ && isSip_ && !strcasecmp(m->peerUri, curSip_)) {
+        SipChatStore::markRead(curSip_);
+        if (nBub_ == 0) lv_obj_clean(list_);
+        ChatMessage cm{};
+        cm.seq = m->seq;
+        cm.ts = m->ts;
+        cm.outgoing = false;
+        cm.state = 1;
+        addBubble(cm, m->text);
+        scrollToEnd();
+      } else if (!conv_) {
+        lv_async_call(asyncThreads, this);
+      }
+      break;
+    }
+    case EventType::SipMsgAck: {
+      const char *uri = static_cast<const char *>(ev.payload);
+      if (!conv_ || !isSip_ || !uri || strcasecmp(uri, curSip_)) return;
+      for (int i = 0; i < nBub_; ++i)
+        if (bubSeq_[i] == ev.requestId) setTick(i, ev.i0 ? 1 : 2);
+      break;
+    }
+    case EventType::SipRegState:
+      if (conv_ && isSip_) updateConvStatus();
+      break;
     case EventType::PeerSeen:
       if (!conv_) refreshPeers();
       else updateConvStatus();
@@ -149,10 +182,13 @@ private:
   lv_obj_t *peersRow_ = nullptr;
   lv_timer_t *peerTimer_ = nullptr;
   ChatMessage *msgs_ = nullptr;
+  SipChatMsg *sipMsgs_ = nullptr;
 
   // threads view
   uint8_t tmac_[ChatStore::kMaxThreads + 1][6] = {};
   Ctx tctx_[ChatStore::kMaxThreads + 1] = {};
+  char tsip_[SipChatStore::kMaxThreads][128] = {};
+  Ctx tsipCtx_[SipChatStore::kMaxThreads] = {};
   uint8_t pmac_[kPeers][6] = {};
   char pnick_[kPeers][17] = {};
   Ctx pctx_[kPeers] = {};
@@ -161,6 +197,8 @@ private:
   // picker (new message / share)
   uint8_t pickMac_[kPick][6] = {};
   Ctx pickCtx_[kPick] = {};
+  char pickSip_[16][128] = {};
+  Ctx pickSipCtx_[16] = {};
   char share_[256] = {0};
 
   // conversation
@@ -168,6 +206,8 @@ private:
   lv_obj_t *convStatus_ = nullptr;
   lv_obj_t *list_ = nullptr;
   lv_obj_t *input_ = nullptr;
+  bool isSip_ = false;
+  char curSip_[128] = {0};
   uint8_t cur_[6] = {0};
   char curName_[40] = {0};
   int64_t lastDay_ = -1;
@@ -220,6 +260,15 @@ private:
     lv_obj_set_flex_flow(peersRow_, LV_FLEX_FLOW_ROW);
     refreshPeers();
 
+    int ns = SipChatStore::threadCount();
+    if (ns > 0) {
+      Ui::sectionTitle(body_, "Linphone");
+      for (int i = 0; i < ns && i < SipChatStore::kMaxThreads; ++i) {
+        SipChatThread st;
+        if (SipChatStore::thread(i, st)) sipThreadRow(i, st);
+      }
+    }
+
     Ui::sectionTitle(body_, "Conversations");
     int n = ChatStore::threadCount();
     bool haveBroadcast = false;
@@ -244,6 +293,69 @@ private:
     }
     if (shown == 1)
       Ui::labelWrap(body_, "No conversations yet. Devices running PocketlumeOS nearby appear under Online now.", Theme::muted());
+  }
+
+  void sipThreadRow(int idx, const SipChatThread &t) {
+    strlcpy(tsip_[idx], t.peerUri, sizeof(tsip_[0]));
+    tsipCtx_[idx] = Ctx{this, idx};
+    char name[48] = "", when[16] = "";
+    Contact c;
+    if (ContactsStore::findBySip(t.peerUri, c)) strlcpy(name, c.name, sizeof(name));
+    else if (t.peerName[0]) strlcpy(name, t.peerName, sizeof(name));
+    else oslogic::sipShortAddress(t.peerUri, name, sizeof(name));
+    if (t.ts) fmtShort(t.ts, when, sizeof(when));
+    Ui::RowOpts o;
+    o.icon = IconId::Phone;
+    o.subtitle = t.last[0] ? t.last : "Linphone";
+    o.right = when;
+    o.accentIcon = true;
+    lv_obj_t *row = Ui::listRow(
+        body_, name, o,
+        [](void *ud) {
+          auto *ctx = static_cast<Ctx *>(ud);
+          ctx->app->openSipConversation(ctx->app->tsip_[ctx->idx], nullptr);
+        },
+        &tsipCtx_[idx]);
+    if (t.unread) {
+      lv_obj_t *b = Ui::badge(row, t.unread);
+      lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -4, 4);
+      lv_obj_add_flag(b, LV_OBJ_FLAG_IGNORE_LAYOUT);
+      lv_obj_set_style_text_color(Ui::rowTitle(row), Theme::pal().accent, 0);
+    }
+    lv_obj_add_event_cb(
+        row,
+        [](lv_event_t *e) {
+          lv_indev_wait_release(lv_indev_get_act());
+          auto *ctx = static_cast<Ctx *>(lv_event_get_user_data(e));
+          ctx->app->sipThreadMenu(ctx->idx);
+        },
+        LV_EVENT_LONG_PRESSED, &tsipCtx_[idx]);
+  }
+
+  void sipThreadMenu(int idx) {
+    menuIdx_ = idx;
+    static const char *const items[] = {"Open", "Call (Linphone)", "Delete conversation"};
+    Ui::actionSheet(
+        "Linphone chat", items, 3,
+        [](void *ud, int k) {
+          auto *self = static_cast<MessagesApp *>(ud);
+          const char *uri = self->tsip_[self->menuIdx_];
+          if (k == 0) {
+            self->openSipConversation(uri, nullptr);
+          } else if (k == 1) {
+            AppManager::launch(AppId::Phone, makeIntent("sip_call", uri));
+          } else {
+            Ui::confirm(
+                "Delete conversation", "Delete every message in this Linphone chat?", "Delete",
+                [](void *u) {
+                  auto *s = static_cast<MessagesApp *>(u);
+                  SipChatStore::removeThread(s->tsip_[s->menuIdx_]);
+                  lv_async_call(asyncThreads, s);
+                },
+                self, true);
+          }
+        },
+        this);
   }
 
   void threadRow(int idx, const ChatThread &t, bool broadcast) {
@@ -398,6 +510,49 @@ private:
       macToStr(c.mac, s);
       add(c.mac, c.name, s, false);
     }
+    int ks = 0;
+    for (int i = 0; i < nc && ks < 16; ++i) {
+      Contact c;
+      if (!ContactsStore::get(i, c) || !c.sip[0]) continue;
+      SipService::Account a = SipService::account();
+      char uri[128];
+      if (!oslogic::sipNormalizeTarget(c.sip, a.server, uri, sizeof(uri))) continue;
+      strlcpy(pickSip_[ks], uri, sizeof(pickSip_[0]));
+      pickSipCtx_[ks] = Ctx{this, ks};
+      Ui::RowOpts o;
+      o.icon = IconId::Phone;
+      o.accentIcon = true;
+      o.subtitle = c.sip;
+      Ui::listRow(
+          col, c.name, o,
+          [](void *ud) {
+            auto *ctx = static_cast<Ctx *>(ud);
+            char u[128];
+            strlcpy(u, ctx->app->pickSip_[ctx->idx], sizeof(u));
+            Ui::closeModal();
+            ctx->app->openSipConversation(u, nullptr);
+          },
+          &pickSipCtx_[ks]);
+      ++ks;
+    }
+    Ui::button(
+        col, "Text a Linphone user", true,
+        [](void *ud) {
+          Ui::closeModal();
+          Ui::prompt(
+              "Linphone username or SIP address", "", "Chat",
+              [](void *u, const char *text) {
+                SipService::Account a = SipService::account();
+                char uri[128];
+                if (!oslogic::sipNormalizeTarget(text, a.server, uri, sizeof(uri))) {
+                  Toast::show(ToastKind::Error, "Enter a username or user@sip.linphone.org");
+                  return;
+                }
+                static_cast<MessagesApp *>(u)->openSipConversation(uri, nullptr);
+              },
+              ud);
+        },
+        this);
     Ui::button(col, "Enter device address", false,
                [](void *ud) {
                  Ui::closeModal();
@@ -416,13 +571,32 @@ private:
   }
 
   // ------------------------------------------------------------ conversation
+  void openSipConversation(const char *uri, const char *name) {
+    if (conv_) closeConversation();
+    isSip_ = true;
+    strlcpy(curSip_, uri, sizeof(curSip_));
+    memset(cur_, 0, sizeof(cur_));
+    Contact c;
+    if (ContactsStore::findBySip(uri, c)) strlcpy(curName_, c.name, sizeof(curName_));
+    else if (name && name[0]) strlcpy(curName_, name, sizeof(curName_));
+    else oslogic::sipShortAddress(uri, curName_, sizeof(curName_));
+    SipChatStore::markRead(curSip_);
+    buildConvUi("Linphone message");
+  }
+
   void openConversation(const uint8_t mac[6], const char *nick) {
     if (conv_) closeConversation();
+    isSip_ = false;
+    curSip_[0] = 0;
     memcpy(cur_, mac, 6);
     nameFor(mac, nick, curName_, sizeof(curName_));
+    ChatStore::markRead(cur_);
+    buildConvUi(macIsBroadcast(mac) ? "Message everyone" : "Message");
+  }
+
+  void buildConvUi(const char *placeholder) {
     lv_label_set_text(hdr_.title, curName_);
     if (hdr_.action) lv_obj_add_flag(hdr_.action, LV_OBJ_FLAG_HIDDEN);
-    ChatStore::markRead(cur_);
     NotificationCenter::clearApp("Messages");
 
     conv_ = Ui::plain(root_);
@@ -441,7 +615,7 @@ private:
     lv_obj_t *bar = Ui::row(conv_, 6);
     lv_obj_set_style_pad_hor(bar, 8, 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    input_ = Ui::input(bar, macIsBroadcast(mac) ? "Message everyone" : "Message", Ui::InputKind::Text, 200);
+    input_ = Ui::input(bar, placeholder, Ui::InputKind::Text, isSip_ ? 500 : 200);
     lv_textarea_set_one_line(input_, true);
     lv_obj_set_flex_grow(input_, 1);
     lv_obj_set_width(input_, 10);
@@ -486,8 +660,13 @@ private:
 
   void updateConvStatus() {
     if (!convStatus_) return;
-    char s[80];
-    if (macIsBroadcast(cur_)) {
+    char s[96];
+    if (isSip_) {
+      char reg[48];
+      SipService::regStatusText(reg, sizeof(reg));
+      snprintf(s, sizeof(s), "Linphone  \xE2\x80\xA2  %s",
+               SipService::regState() == SipService::RegState::Registered ? "Online" : reg);
+    } else if (macIsBroadcast(cur_)) {
       PeerInfo peers[kPeers];
       int n = ChatService::peers(peers, kPeers);
       snprintf(s, sizeof(s), "Everyone nearby  \xE2\x80\xA2  %d online", n);
@@ -507,13 +686,26 @@ private:
     lv_obj_clean(list_);
     nBub_ = 0;
     lastDay_ = -1;
-    int n = msgs_ ? ChatStore::load(cur_, msgs_, kLoad) : 0;
-    if (n == 0) {
-      Ui::labelWrap(list_, macIsBroadcast(cur_) ? "Messages here reach every PocketlumeOS device in range."
-                                               : "No messages yet. Say hello!",
-                    Theme::muted());
+    if (isSip_) {
+      int n = sipMsgs_ ? SipChatStore::load(curSip_, sipMsgs_, kLoad) : 0;
+      if (n == 0) Ui::labelWrap(list_, "No Linphone messages yet. Say hello!", Theme::muted());
+      for (int i = 0; i < n; ++i) {
+        ChatMessage cm{};
+        cm.seq = sipMsgs_[i].seq;
+        cm.ts = sipMsgs_[i].ts;
+        cm.outgoing = sipMsgs_[i].outgoing;
+        cm.state = sipMsgs_[i].state;
+        addBubble(cm, sipMsgs_[i].text);
+      }
+    } else {
+      int n = msgs_ ? ChatStore::load(cur_, msgs_, kLoad) : 0;
+      if (n == 0) {
+        Ui::labelWrap(list_, macIsBroadcast(cur_) ? "Messages here reach every PocketlumeOS device in range."
+                                                 : "No messages yet. Say hello!",
+                      Theme::muted());
+      }
+      for (int i = 0; i < n; ++i) addBubble(msgs_[i]);
     }
-    for (int i = 0; i < n; ++i) addBubble(msgs_[i]);
     lv_obj_update_layout(list_);
     scrollToEnd();
   }
@@ -524,7 +716,7 @@ private:
     lv_obj_scroll_to_y(list_, LV_COORD_MAX, LV_ANIM_OFF);
   }
 
-  void addBubble(const ChatMessage &m) {
+  void addBubble(const ChatMessage &m, const char *textOverride = nullptr) {
     if (nBub_ >= kBubbles) {
       lv_async_call(asyncReload, this);
       return;
@@ -560,10 +752,15 @@ private:
       lv_obj_t *w = Ui::label(b, who, Theme::small());
       lv_obj_set_style_text_color(w, Theme::pal().accent, 0);
     }
-    lv_obj_t *t = Ui::label(b, m.text);
+    const char *bodyTxt = textOverride ? textOverride : m.text;
+    lv_obj_t *t = Ui::label(b, bodyTxt);
     lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_max_width(t, 220, 0);
-    lv_obj_set_width(t, LV_SIZE_CONTENT);
+    lv_point_t sz;
+    lv_txt_get_size(&sz, bodyTxt, lv_obj_get_style_text_font(t, 0),
+                    lv_obj_get_style_text_letter_space(t, 0), lv_obj_get_style_text_line_space(t, 0),
+                    LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_coord_t maxW = 220;
+    lv_obj_set_width(t, sz.x + 2 < maxW ? sz.x + 2 : maxW);
     if (m.outgoing) lv_obj_set_style_text_color(t, Theme::pal().ink, 0);
     char meta[12];
     fmtClock(ts, meta, sizeof(meta));
@@ -607,19 +804,44 @@ private:
     uint32_t cnt = lv_obj_get_child_cnt(bubObj_[i]);
     if (cnt < 2) return;
     lv_obj_t *t = lv_obj_get_child(bubObj_[i], (int32_t)cnt - 2);
-    char text[201];
+    char text[512];
     strlcpy(text, lv_label_get_text(t), sizeof(text));
-    ChatService::sendText(cur_, text);
+    if (isSip_) {
+      char why[96] = "";
+      if (!SipService::sendMessage(curSip_, text, why, sizeof(why))) Toast::show(ToastKind::Error, why);
+    } else {
+      ChatService::sendText(cur_, text);
+    }
     lv_async_call(asyncReload, this);
   }
 
   void send() {
     if (!input_) return;
-    char text[201];
+    char text[512];
     strlcpy(text, lv_textarea_get_text(input_), sizeof(text));
     size_t l = strlen(text);
     while (l && text[l - 1] == ' ') text[--l] = 0;
     if (!l) return;
+    if (isSip_) {
+      char why[96] = "";
+      uint32_t seq = SipService::sendMessage(curSip_, text, why, sizeof(why));
+      if (!seq) {
+        Toast::show(ToastKind::Error, why[0] ? why : "Could not send Linphone message");
+        return;
+      }
+      lv_textarea_set_text(input_, "");
+      if (nBub_ == 0) lv_obj_clean(list_);
+      ChatMessage m{};
+      m.seq = seq;
+      m.ts = (uint32_t)TimeService::now();
+      m.outgoing = true;
+      m.state = 0;
+      char clean[512];
+      oslogic::sanitizeText(text, clean, sizeof(clean));
+      addBubble(m, clean);
+      scrollToEnd();
+      return;
+    }
     if (!ChatService::ready()) {
       Toast::show(ToastKind::Error, "Radio is not ready yet");
       return;

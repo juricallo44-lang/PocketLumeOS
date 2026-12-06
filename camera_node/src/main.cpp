@@ -443,7 +443,7 @@ bool cameraStart(Res r, bool first) {
 
 bool cameraInit() { return cameraStart(Res::Qvga, true); }
 
-// JPEG encoding with Espressif's esp_new_jpeg (camera_node/lib/esp_new_jpeg):
+// JPEG encoding with Espressif's esp_new_jpeg (lib/esp_new_jpeg):
 // it takes the sensor's YUYV straight (no RGB step) and is several times
 // faster than esp32-camera's frame2jpg on the ESP32-S3. Each frame opens its
 // own encoder with that frame's quality (the rate control changes it often);

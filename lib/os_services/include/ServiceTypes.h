@@ -5,17 +5,20 @@
 #include <stdint.h>
 
 // ------------------------------------------------------------------ net
-enum class NetOp : uint8_t { Get, Scan, Connect, Disconnect, SetEnabled, Ping, SyncTime, Cancel };
+enum class NetOp : uint8_t { Get, Post, Scan, Connect, Disconnect, SetEnabled, Ping, SyncTime, Cancel };
 enum class ParseKind : int32_t { Raw = 0, HtmlText = 1, Json = 2 };
 struct NetRequest {
   NetOp op;
   ParseKind kind;
   uint32_t requestId;
   uint32_t maxBytes;
-  char *url;      // Get: URL; Ping: host (owned by net task)
+  char *url;      // Get/Post: URL; Ping: host (owned by net task)
+  char *body;     // Post: JSON body (owned by net task)
+  char *authName; // Post: optional auth header name (owned by net task)
+  char *authVal;  // Post: optional auth header value (owned by net task)
   char ssid[33];
   char pass[65];
-  int32_t arg;
+  int32_t arg;    // SetEnabled: 0/1; Cancel: reqId; Post: timeoutMs
 };
 
 struct WifiScanEntry {

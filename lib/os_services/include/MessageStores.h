@@ -36,6 +36,39 @@ uint16_t totalUnread();
 uint32_t nextSeq();
 } // namespace ChatStore
 
+// ------------------------------------------------------------------ SIP (Linphone) text threads
+struct SipChatThread {
+  char peerUri[128]; // normalized "sip:user@host"
+  char peerName[48];
+  char last[48];
+  time_t ts;
+  uint16_t unread;
+};
+
+struct SipChatMsg {
+  char peerUri[128];
+  char peerName[48];
+  uint32_t seq;
+  uint32_t ts;
+  bool outgoing;
+  uint8_t state; // 0 sending, 1 delivered, 2 failed
+  char text[512];
+};
+
+namespace SipChatStore {
+constexpr int kMaxThreads = 16;
+void begin();
+int threadCount();
+bool thread(int idx, SipChatThread &out); // newest first
+int load(const char *peerUri, SipChatMsg *out, int max); // last `max`, oldest first
+void append(const SipChatMsg &m);
+void setState(const char *peerUri, uint32_t seq, uint8_t state);
+void markRead(const char *peerUri);
+void removeThread(const char *peerUri);
+uint16_t totalUnread();
+uint32_t nextSeq();
+} // namespace SipChatStore
+
 // ------------------------------------------------------------------ mail
 enum class MailFolder : uint8_t { Inbox = 0, Sent, Drafts, Trash, Count };
 enum class MailState : uint8_t { Draft = 0, Sending, Sent, Failed, Received };

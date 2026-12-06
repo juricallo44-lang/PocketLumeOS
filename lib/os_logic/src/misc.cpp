@@ -262,6 +262,18 @@ size_t sanitizeText(const char *in, char *out, size_t cap) {
     switch (cp) {
     case 0xB0: put("\xC2\xB0"); continue;     // degree sign (in Montserrat)
     case 0x2022: put("\xE2\x80\xA2"); continue; // bullet (in Montserrat)
+    case 0x20AC: put("\xE2\x82\xAC"); continue; // euro sign (in LatinExtFonts)
+    // Albanian (Ç, Ë, ç, ë) and common European Latin-1 letters (in LatinExtFonts)
+    case 0xC0: case 0xC1: case 0xC2: case 0xC4: case 0xC7: case 0xC8: case 0xC9: case 0xCA: case 0xCB:
+    case 0xCC: case 0xCD: case 0xCE: case 0xCF: case 0xD1: case 0xD2: case 0xD3: case 0xD4: case 0xD6:
+    case 0xD9: case 0xDA: case 0xDB: case 0xDC:
+    case 0xE0: case 0xE1: case 0xE2: case 0xE4: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB:
+    case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF6:
+    case 0xF9: case 0xFA: case 0xFB: case 0xFC: {
+      char u8[3] = {(char)(0xC0 | (cp >> 6)), (char)(0x80 | (cp & 0x3F)), 0};
+      put(u8);
+      continue;
+    }
     case 0xA0: put(" "); continue;
     case 0x2018: case 0x2019: case 0x201A: case 0x2032: put("'"); continue;
     case 0x201C: case 0x201D: case 0x201E: case 0x2033: case 0xAB: case 0xBB: put("\""); continue;
@@ -274,7 +286,6 @@ size_t sanitizeText(const char *in, char *out, size_t cap) {
     case 0xA9: put("(c)"); continue;
     case 0xAE: put("(R)"); continue;
     case 0x2122: put("(TM)"); continue;
-    case 0x20AC: put("EUR"); continue;
     case 0xA3: put("GBP"); continue;
     case 0xDF: put("ss"); continue;
     case 0x200B: case 0x200C: case 0x200D: case 0xFEFF: continue;

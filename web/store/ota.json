@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "version": "1.0.1",
+  "tag": "v1.0.1",
+  "camera_version": "1.0.1",
+  "notes": "Hybrid App Store + Wi-Fi OTA, Albanian & European characters (ë/ç), Control Center music controls, bottom swipe-up minimize, Music scan watchdog fix, SIP/AI/Browser reliability.",
+  "url": "https://github.com/juricallo44-lang/PocketLumeOS/releases/download/v1.0.1/PocketlumeOS_ES3C35P_ota.bin"
+}

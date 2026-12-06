@@ -79,7 +79,8 @@ void loadWeather() {
   snprintf(buf, sizeof(buf), "%.0f\xC2\xB0%c  %s", (double)t, s.tempUnit ? 'F' : 'C', city);
   lv_label_set_text(s_wxText, buf);
   VectorIcons::setIcon(s_wxIcon, VectorIcons::weather((uint8_t)oslogic::weatherGroup(code), day), 22);
-  lv_obj_clear_flag(s_wxPill, LV_OBJ_FLAG_HIDDEN);
+  if (!s_pinPanel || lv_obj_has_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN))
+    lv_obj_clear_flag(s_wxPill, LV_OBJ_FLAG_HIDDEN);
 }
 
 void loadNotifs() {
@@ -165,6 +166,29 @@ void pinMessage() {
   }
 }
 
+void setPinMode(bool on) {
+  if (on) {
+    lv_obj_add_flag(s_date, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_wxPill, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_notifs, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_track, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
+    s_pin[0] = 0;
+    setDots();
+    pinMessage();
+  } else {
+    s_pin[0] = 0;
+    setDots();
+    lv_obj_add_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_date, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_notifs, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_track, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(s_knob, 4);
+    lv_obj_set_style_opa(s_hint, LV_OPA_COVER, 0);
+    loadWeather();
+  }
+}
+
 void pinKey(lv_event_t *e) {
   lv_obj_t *bm = lv_event_get_target(e);
   uint16_t id = lv_btnmatrix_get_selected_btn(bm);
@@ -179,10 +203,8 @@ void pinKey(lv_event_t *e) {
     size_t n = strlen(s_pin);
     if (n) s_pin[n - 1] = 0;
   } else if (!strcmp(t, LV_SYMBOL_CLOSE)) {
-    s_pin[0] = 0;
-    lv_obj_add_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_track, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_x(s_knob, 4);
+    setPinMode(false);
+    return;
   } else if (strlen(s_pin) < 4) {
     strncat(s_pin, t, 1);
   }
@@ -210,13 +232,17 @@ void pinKey(lv_event_t *e) {
 
 void buildPinPanel() {
   s_pinPanel = Ui::plain(s_root);
-  lv_obj_set_size(s_pinPanel, 320, 360);
-  lv_obj_align(s_pinPanel, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_add_style(s_pinPanel, Theme::screen(), 0);
+  lv_obj_set_size(s_pinPanel, 320, 356);
+  lv_obj_align(s_pinPanel, LV_ALIGN_BOTTOM_MID, 0, -8);
   s_pinMsg = Ui::label(s_pinPanel, "Enter PIN", Theme::text());
+  lv_obj_set_width(s_pinMsg, 290);
+  lv_label_set_long_mode(s_pinMsg, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(s_pinMsg, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_pinMsg, LV_ALIGN_TOP_MID, 0, 0);
   lv_obj_t *dotsRow = Ui::plain(s_pinPanel);
   lv_obj_set_size(dotsRow, 120, 20);
-  lv_obj_align(dotsRow, LV_ALIGN_TOP_MID, 0, 26);
+  lv_obj_align(dotsRow, LV_ALIGN_TOP_MID, 0, 30);
   for (int i = 0; i < 4; ++i) {
     s_dots[i] = Ui::plain(dotsRow);
     lv_obj_set_size(s_dots[i], 14, 14);
@@ -266,11 +292,7 @@ void knobEvent(lv_event_t *e) {
     if (x * 100 >= kTravel * 90) {
       SysSettings s = Settings::get();
       if (s.pinOn) {
-        lv_obj_add_flag(s_track, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
-        s_pin[0] = 0;
-        setDots();
-        pinMessage();
+        setPinMode(true);
       } else {
         finishUnlock();
       }
@@ -376,12 +398,7 @@ void begin(void (*onUnlocked)()) {
 }
 
 void show() {
-  s_pin[0] = 0;
-  setDots();
-  lv_obj_add_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(s_track, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_set_x(s_knob, 4);
-  lv_obj_set_style_opa(s_hint, LV_OPA_COVER, 0);
+  setPinMode(false);
   refresh();
   lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(s_root);

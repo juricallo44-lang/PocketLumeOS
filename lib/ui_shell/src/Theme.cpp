@@ -1,4 +1,5 @@
 #include "Theme.h"
+#include "LatinExtFonts.h"
 
 namespace {
 lv_color_t hex(uint32_t c) { return lv_color_hex(c); }
@@ -93,7 +94,7 @@ void fill() {
   lv_style_set_bg_color(&s_screen, p.bg);
   lv_style_set_bg_opa(&s_screen, LV_OPA_COVER);
   lv_style_set_text_color(&s_screen, p.text);
-  lv_style_set_text_font(&s_screen, &lv_font_montserrat_14);
+  lv_style_set_text_font(&s_screen, &pl_font_14);
   lv_style_set_border_width(&s_screen, 0);
   lv_style_set_radius(&s_screen, 0);
   lv_style_set_pad_all(&s_screen, 0);
@@ -131,13 +132,13 @@ void fill() {
   lv_style_set_text_color(&s_text, p.text);
   lv_style_set_text_color(&s_muted, p.muted);
   lv_style_set_text_color(&s_title, p.text);
-  lv_style_set_text_font(&s_title, &lv_font_montserrat_20);
+  lv_style_set_text_font(&s_title, &pl_font_20);
   lv_style_set_text_color(&s_big, p.text);
   lv_style_set_text_font(&s_big, &lv_font_montserrat_28);
   lv_style_set_text_color(&s_huge, p.text);
   lv_style_set_text_font(&s_huge, &lv_font_montserrat_48);
   lv_style_set_text_color(&s_small, p.muted);
-  lv_style_set_text_font(&s_small, &lv_font_montserrat_12);
+  lv_style_set_text_font(&s_small, &pl_font_12);
   lv_style_set_text_color(&s_accentText, p.accent);
   lv_style_set_text_color(&s_success, p.success);
   lv_style_set_text_color(&s_warning, p.warning);
@@ -228,6 +229,7 @@ namespace Theme {
 
 void begin(uint8_t idx) {
   if (!s_inited) {
+    pl_latin_fonts_init();
     initStyles();
     s_inited = true;
   }
@@ -253,10 +255,10 @@ lv_color_t avatarColor(uint8_t idx) {
   return hex(k[(idx ? idx - 1 : 0) % 8]);
 }
 
-const lv_font_t *font12() { return &lv_font_montserrat_12; }
-const lv_font_t *font14() { return &lv_font_montserrat_14; }
-const lv_font_t *font16() { return &lv_font_montserrat_16; }
-const lv_font_t *font20() { return &lv_font_montserrat_20; }
+const lv_font_t *font12() { return &pl_font_12; }
+const lv_font_t *font14() { return &pl_font_14; }
+const lv_font_t *font16() { return &pl_font_16; }
+const lv_font_t *font20() { return &pl_font_20; }
 const lv_font_t *font28() { return &lv_font_montserrat_28; }
 const lv_font_t *font48() { return &lv_font_montserrat_48; }
 

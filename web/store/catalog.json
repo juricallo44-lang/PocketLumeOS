@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "apps": [
+    {
+      "id": "albanian_phrases",
+      "name": "Albanian Phrases",
+      "version": "1.0.0",
+      "type": "flashcards",
+      "author": "PocketlumeOS",
+      "desc": "Everyday Albanian <-> English flashcards with full ë & ç support",
+      "url": "https://raw.githubusercontent.com/juricallo44-lang/PocketLumeOS/main/web/store/apps/albanian_phrases.json"
+    },
+    {
+      "id": "soundboard",
+      "name": "Retro Soundboard",
+      "version": "1.0.0",
+      "type": "soundboard",
+      "author": "PocketlumeOS",
+      "desc": "8-pad synth & retro SFX board played through the ES8311 speaker",
+      "url": "https://raw.githubusercontent.com/juricallo44-lang/PocketLumeOS/main/web/store/apps/soundboard.json"
+    },
+    {
+      "id": "daily_tally",
+      "name": "Daily Tally",
+      "version": "1.0.0",
+      "type": "counter",
+      "author": "PocketlumeOS",
+      "desc": "Multi-item persistent tally counter for coffee, reps, pages & more",
+      "url": "https://raw.githubusercontent.com/juricallo44-lang/PocketLumeOS/main/web/store/apps/daily_tally.json"
+    },
+    {
+      "id": "daily_quote",
+      "name": "Daily Advice",
+      "version": "1.0.0",
+      "type": "webwidget",
+      "author": "PocketlumeOS",
+      "desc": "Live HTTPS advice & inspiration card with one-tap refresh",
+      "url": "https://raw.githubusercontent.com/juricallo44-lang/PocketLumeOS/main/web/store/apps/daily_quote.json"
+    }
+  ]
+}

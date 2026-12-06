@@ -177,7 +177,7 @@ private:
     lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     Ui::label(hero, "PocketlumeOS", Theme::big());
-    lv_obj_t *sub = Ui::labelWrap(hero, "Version " PL_VERSION " - 44 apps for the ES3C35P (ESP32-S3, 320 x 480)",
+    lv_obj_t *sub = Ui::labelWrap(hero, "Version " PL_VERSION " - 46 apps for the ES3C35P (ESP32-S3, 320 x 480)",
                                   Theme::small());
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *c = section("Live telemetry (1 s)");

@@ -150,6 +150,9 @@ public:
   }
 
   void onDestroy() override {
+    lv_async_call_cancel(asyncLoadMore, this);
+    lv_async_call_cancel(asyncReloadTab, this);
+    resetLoading();
     closeReader();
     releaseAll();
   }
@@ -255,14 +258,22 @@ private:
     loadTab(true);
   }
 
+  static void asyncLoadMore(void *ud) { static_cast<NewsApp *>(ud)->loadMore(); }
+  static void asyncReloadTab(void *ud) { static_cast<NewsApp *>(ud)->loadTab(true); }
+
   void resetLoading() {
+    if (reqList_) NetService::cancel(reqList_);
     reqList_ = 0;
-    for (auto &b : batch_) b = Pending{};
+    for (auto &b : batch_) {
+      if (b.req) NetService::cancel(b.req);
+      b = Pending{};
+    }
     batchPending_ = 0;
     loading_ = false;
   }
 
   void clearList() {
+    lv_async_call_cancel(asyncLoadMore, this);
     lv_obj_clean(list_);
     moreBtn_ = nullptr;
     rendered_ = 0;
@@ -320,7 +331,7 @@ private:
         snprintf(msg, sizeof(msg), "Could not load stories: %s",
                  code < 0 ? NetService::errorText(code) : (ok ? "empty list" : "server error"));
         Ui::emptyState(list_, IconId::News, msg);
-        Ui::button(list_, "Retry", true, [](void *ud) { static_cast<NewsApp *>(ud)->loadTab(true); }, this);
+        Ui::button(list_, "Retry", true, [](void *ud) { lv_async_call(asyncReloadTab, ud); }, this);
       }
       updateStatus();
       return;
@@ -411,7 +422,7 @@ private:
     if (loading_) {
       moreBtn_ = Ui::label(list_, "Loading more stories...", Theme::muted());
     } else if (nStories_ < nIds_ && nStories_ < kMaxStories) {
-      moreBtn_ = Ui::button(list_, "Load more", false, [](void *ud) { static_cast<NewsApp *>(ud)->loadMore(); }, this);
+      moreBtn_ = Ui::button(list_, "Load more", false, [](void *ud) { lv_async_call(asyncLoadMore, ud); }, this);
       lv_obj_set_width(moreBtn_, lv_pct(100));
     }
   }
@@ -545,8 +556,12 @@ private:
 
   // ------------------------------------------------------------ reader
   void closeReader() {
+    if (reqItem_) NetService::cancel(reqItem_);
     reqItem_ = 0;
-    for (auto &r : reqComment_) r = 0;
+    for (auto &r : reqComment_) {
+      if (r) NetService::cancel(r);
+      r = 0;
+    }
     commentsPending_ = 0;
     freeComments();
     if (reader_) lv_obj_del(reader_);

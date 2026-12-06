@@ -45,6 +45,17 @@ struct CallEnd {
   char reason[96];
 };
 
+// Payload of EventType::SipMessage (PSRAM; freed by EventBus::release)
+struct TextMsg {
+  char peerUri[128];
+  char peerName[48];
+  char text[512];
+  uint32_t ts;
+  uint32_t seq;
+  bool outgoing;
+  uint8_t state; // 0 sending, 1 delivered, 2 failed
+};
+
 void begin();       // loads the account from NVS
 void task(void *);  // FreeRTOS entry (Core 0)
 
@@ -59,6 +70,8 @@ const char *transportName(Transport t);
 
 // false = refused right away (why says: busy, not set up, no Wi-Fi, bad address)
 bool call(const char *target, char *why, size_t whyCap);
+// RFC 3428 SIP MESSAGE texting (Linphone). Returns non-zero seq on queue, 0 on immediate refusal.
+uint32_t sendMessage(const char *target, const char *text, char *why, size_t whyCap);
 void answer();
 void decline();
 void hangup();

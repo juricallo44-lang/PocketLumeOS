@@ -24,6 +24,20 @@ uint32_t AppBase::netGet(const char *url, ParseKind kind, uint32_t maxBytes) {
   return id;
 }
 
+uint32_t AppBase::netGetAuth(const char *url, const char *authName, const char *authVal, ParseKind kind,
+                             uint32_t maxBytes, uint32_t timeoutMs) {
+  uint32_t id = NetService::getAuth(url, authName, authVal, kind, maxBytes, timeoutMs);
+  if (id) AppManager::trackRequest(id, this);
+  return id;
+}
+
+uint32_t AppBase::netPostJson(const char *url, const char *authName, const char *authVal, const char *jsonBody,
+                              uint32_t maxBytes, uint32_t timeoutMs) {
+  uint32_t id = NetService::postJson(url, authName, authVal, jsonBody, maxBytes, timeoutMs);
+  if (id) AppManager::trackRequest(id, this);
+  return id;
+}
+
 uint32_t AppBase::ping(const char *host) {
   uint32_t id = NetService::ping(host);
   if (id) AppManager::trackRequest(id, this);

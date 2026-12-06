@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "id": "soundboard",
+  "name": "Retro Soundboard",
+  "version": "1.0.0",
+  "type": "soundboard",
+  "pads": [
+    { "label": "Coin", "freq": 988, "ms": 140, "square": true },
+    { "label": "Laser", "freq": 1480, "ms": 180, "square": true },
+    { "label": "Blip", "freq": 660, "ms": 90, "square": false },
+    { "label": "Bell", "freq": 1760, "ms": 320, "square": false },
+    { "label": "Bass", "freq": 130, "ms": 260, "square": true },
+    { "label": "Alert", "freq": 880, "ms": 240, "square": true },
+    { "label": "Chime", "seq": "chime" },
+    { "label": "Ring", "seq": "ring" }
+  ]
+}

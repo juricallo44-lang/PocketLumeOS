@@ -272,7 +272,7 @@ void showStep(int step) {
   switch (step) {
   case Welcome:
     heading("Welcome to PocketlumeOS",
-            "A pocket smartphone OS with 44 apps. A few quick steps and you're in.\n\n"
+            "A pocket smartphone OS with 45 apps. A few quick steps and you're in.\n\n"
             "Gestures: tap the bar at the bottom to go home, swipe up on it for recent apps, "
             "swipe right from the left edge to go back, pull down from the top for quick controls.",
             IconId::Star);

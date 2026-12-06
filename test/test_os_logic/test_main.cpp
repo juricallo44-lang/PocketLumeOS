@@ -666,8 +666,8 @@ void test_html_tables_and_forms() {
 // ---------------------------------------------------------------- text helpers, hashing, weather
 void test_text_and_hash() {
   char out[64];
-  sanitizeText("Caf\xC3\xA9 25\xC2\xB0", out, sizeof(out));
-  TEST_ASSERT_EQUAL_STRING("Cafe 25\xC2\xB0", out);
+  sanitizeText("Caf\xC3\xA9 25\xC2\xB0 \xC3\x87\xC3\xAB\xC3\xA7\xC3\x8B", out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("Caf\xC3\xA9 25\xC2\xB0 \xC3\x87\xC3\xAB\xC3\xA7\xC3\x8B", out);
   // decoration is dropped, middle dots become bullets, other scripts stay visible as '?'
   sanitizeText("Pizza \xC2\xB7 Pogradec \xE2\x86\x97 \xE2\x97\x8E\xEF\xB8\x8F\xF0\x9F\x8D\x95 e\xCC\x81 \xD0\x96", out,
                sizeof(out));
@@ -714,6 +714,7 @@ void runQrTests(); // test_qr.cpp
 void runBatteryTests(); // test_battery.cpp
 void runAviTests(); // test_avi.cpp
 void runPixelTests(); // test_pixels.cpp
+void runAiChatTests(); // test_aichat.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -753,6 +754,7 @@ static int runAll() {
   runBatteryTests();
   runAviTests();
   runPixelTests();
+  runAiChatTests();
   return UNITY_END();
 }
 

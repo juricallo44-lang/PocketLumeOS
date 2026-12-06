@@ -14,18 +14,18 @@ namespace {
 const char *const kLower[] = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
                               "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
                               KB_SHIFT, "z", "x", "c", "v", "b", "n", "m", KB_BKSP, "\n",
-                              "123", ",", "space", ".", KB_ENTER, ""};
+                              "123", "\xC3\xAB", "space", "\xC3\xA7", ".", KB_ENTER, ""};
 const char *const kUpper[] = {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
                               "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
                               KB_SHIFT, "Z", "X", "C", "V", "B", "N", "M", KB_BKSP, "\n",
-                              "123", ",", "space", ".", KB_ENTER, ""};
+                              "123", "\xC3\x8B", "space", "\xC3\x87", ".", KB_ENTER, ""};
 const char *const kNum[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
                             "-", "/", ":", ";", "(", ")", "$", "&", "@", "\"", "\n",
                             "#+=", ".", ",", "?", "!", "'", KB_BKSP, "\n",
-                            "abc", KB_HIDE, "space", ".", KB_ENTER, ""};
+                            "abc", KB_HIDE, "space", ",", KB_ENTER, ""};
 const char *const kSym[] = {"[", "]", "{", "}", "#", "%", "^", "*", "+", "=", "\n",
-                            "_", "\\", "|", "~", "<", ">", "`", "\xC2\xB0", "\xE2\x80\xA2", "\n",
-                            "123", ".", ",", "?", "!", "'", KB_BKSP, "\n",
+                            "_", "\\", "|", "~", "<", ">", "\xC3\xA9", "\xC3\xA4", "\xC3\xB6", "\xC3\xBC", "\n",
+                            "123", "\xC3\xAB", "\xC3\xA7", "\xC3\x8B", "\xC3\x87", "\xE2\x82\xAC", KB_BKSP, "\n",
                             "abc", KB_HIDE, "space", ".", KB_ENTER, ""};
 const char *const kPad[] = {"1", "2", "3", KB_BKSP, "\n", "4", "5", "6", "-", "\n",
                             "7", "8", "9", ".", "\n", KB_HIDE, "0", ",", KB_ENTER, ""};
@@ -40,7 +40,7 @@ const char *const kPad[] = {"1", "2", "3", KB_BKSP, "\n", "4", "5", "6", "-", "\
 const lv_btnmatrix_ctrl_t kAlphaCtrl[] = {W2, W2, W2, W2, W2, W2, W2, W2, W2, W2,
                                           W2, W2, W2, W2, W2, W2, W2, W2, W2,
                                           W3, W2, W2, W2, W2, W2, W2, W2, WB,
-                                          W3, W2, W7, W2, WA | LV_BTNMATRIX_CTRL_CHECKED};
+                                          W3, W2, W6, W2, W2, WA | LV_BTNMATRIX_CTRL_CHECKED};
 const lv_btnmatrix_ctrl_t kNumCtrl[] = {W2, W2, W2, W2, W2, W2, W2, W2, W2, W2,
                                         W2, W2, W2, W2, W2, W2, W2, W2, W2, W2,
                                         W3, W2, W2, W2, W2, W2, WB,
@@ -83,15 +83,22 @@ void restorePadding() {
 
 void padAncestors(lv_obj_t *ta) {
   restorePadding();
-  for (lv_obj_t *p = lv_obj_get_parent(ta); p && s_paddedN < kMaxPadded; p = lv_obj_get_parent(p)) {
-    if (!lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE)) continue;
-    s_padded[s_paddedN] = p;
-    s_padOrig[s_paddedN] = lv_obj_get_style_pad_bottom(p, 0);
-    lv_obj_set_style_pad_bottom(p, s_padOrig[s_paddedN] + Keyboard::kHeight, 0);
-    ++s_paddedN;
-  }
   lv_obj_update_layout(ta);
-  lv_obj_scroll_to_view_recursive(ta, LV_ANIM_ON);
+  lv_area_t a;
+  lv_obj_get_coords(ta, &a);
+  // Already visible above the keyboard (e.g. top inputs, prompts, or apps that resize their own page)
+  if (a.y2 < LV_VER_RES - Keyboard::kHeight - 4) return;
+  // Pad only the nearest scrollable container (never lv_scr_act() or lv_layer_top())
+  for (lv_obj_t *p = lv_obj_get_parent(ta); p && lv_obj_get_parent(p) != nullptr; p = lv_obj_get_parent(p)) {
+    if (!lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE)) continue;
+    s_padded[0] = p;
+    s_padOrig[0] = lv_obj_get_style_pad_bottom(p, 0);
+    lv_obj_set_style_pad_bottom(p, s_padOrig[0] + Keyboard::kHeight, 0);
+    s_paddedN = 1;
+    lv_obj_update_layout(p);
+    lv_obj_scroll_to_view(ta, LV_ANIM_ON);
+    break;
+  }
 }
 
 void slide(lv_coord_t from, lv_coord_t to, bool hideAtEnd) {

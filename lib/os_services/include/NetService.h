@@ -15,7 +15,11 @@ void task(void *);                   // FreeRTOS entry
 
 // UI-side API (thread-safe, non-blocking)
 uint32_t get(const char *url, ParseKind kind, uint32_t maxBytes = 64 * 1024);
-void cancel(uint32_t requestId);     // abort a queued or running GET (result: kErrCancelled)
+uint32_t getAuth(const char *url, const char *authName, const char *authVal, ParseKind kind,
+                 uint32_t maxBytes = 64 * 1024, uint32_t timeoutMs = 15000);
+uint32_t postJson(const char *url, const char *authName, const char *authVal, const char *jsonBody,
+                  uint32_t maxBytes = 64 * 1024, uint32_t timeoutMs = 30000);
+void cancel(uint32_t requestId);     // abort a queued or running GET/POST (result: kErrCancelled)
 void scan();
 void connect(const char *ssid, const char *pass);
 void disconnect();

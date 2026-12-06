@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "id": "daily_tally",
+  "name": "Daily Tally",
+  "version": "1.0.0",
+  "type": "counter",
+  "items": [
+    { "label": "Coffee", "step": 1 },
+    { "label": "Push-ups", "step": 5 },
+    { "label": "Pages Read", "step": 1 },
+    { "label": "Steps (1k)", "step": 1 }
+  ]
+}

@@ -5,6 +5,8 @@
 
 namespace SdCard {
 bool mount();
+void unmount();
+bool remount();
 bool mounted();
 bool oneBitMode();
 const char *typeName();

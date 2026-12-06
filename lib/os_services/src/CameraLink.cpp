@@ -6,14 +6,13 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <stdio.h>
-#include <lvgl.h> // for LVGL's TJpgDec only; no LVGL calls here (not the UI task)
+#include <lvgl.h> // for lodepng's lv_mem_free only; no LVGL calls here (not the UI task)
 #include <string.h>
 #include <time.h>
 
-// The decoder that LVGL builds. Not esp_jpeg: esp_jpeg is written for the ROM
-// TJpgDec, but at link time its jd_prepare/jd_decomp resolve to LVGL's newer
-// copy, whose JDEC layout differs, and the first decode crashes.
-#include "src/extra/libs/sjpg/tjpgd.h"
+// Espressif's esp_new_jpeg (lib/esp_new_jpeg): much faster on the ESP32-S3
+// than LVGL's TJpgDec, and outputs RGB565 big-endian directly.
+#include "esp_jpeg_dec.h"
 // LVGL's bundled lodepng (compiled as C, encoder included) writes lossless photos.
 #define LODEPNG_NO_COMPILE_CPP
 extern "C" {
@@ -53,7 +52,6 @@ constexpr uint32_t kRawSnapTimeoutMs = 45000; // a raw 640x480 frame is 614 KB
 constexpr uint32_t kFrameStaleMs = 3000; // "Connected" needs a frame in the last 3 s
 constexpr uint8_t kQualities[] = {40, 60, 80, 95}; // CameraLink::Quality
 constexpr int kRxDepth = 48;
-constexpr size_t kJpegWork = 6144;       // TJpgDec work area (JD_FASTDECODE 1 needs up to about 4.4 KB)
 constexpr size_t kDecodeCap = 256 * 1024; // largest stream frame the decoder takes (a 640x480 JPEG is far smaller)
 
 Res resOf(CameraLink::Size s) { return s == CameraLink::Size::Small ? Res::Qqvga : s == CameraLink::Size::Large ? Res::Vga : Res::Qvga; }
@@ -148,7 +146,6 @@ uint32_t s_lastResendAt = 0;
 uint16_t *s_fb[2] = {nullptr, nullptr};
 std::atomic<int> s_shown{0};
 std::atomic<bool> s_uiPending{false};
-uint8_t *s_jpegWork = nullptr; // camera task (snapshot thumbnails)
 std::atomic<uint32_t> s_framesShown{0}, s_dropped{0};
 uint32_t s_fpsWindowStart = 0, s_rxBytes = 0;
 bool s_snapPending = false;
@@ -157,9 +154,8 @@ uint32_t s_snapStarted = 0, s_snapTimeout = kSnapTimeoutMs;
 // decoder task: one stream frame at a time, copied out of the assembler
 TaskHandle_t s_decTask = nullptr;
 uint8_t *s_decBuf = nullptr;
-uint8_t *s_decWork = nullptr;
 size_t s_decLen = 0;
-uint8_t s_decScale = 0;
+uint16_t s_decTargetW = 0, s_decTargetH = 0;
 std::atomic<bool> s_decBusy{false};
 std::atomic<uint32_t> s_decMs{0};
 
@@ -591,56 +587,38 @@ void stopStream() {
 }
 
 // ------------------------------------------------------------ frames
-struct JpegIo {
-  const uint8_t *data;
-  size_t len;
-  size_t pos;
-  uint8_t *out; // RGB565, high byte first (LV_COLOR_16_SWAP)
-  int w, h;     // output size after scaling
-};
-
-size_t jpegIn(JDEC *jd, uint8_t *buf, size_t n) {
-  auto *io = static_cast<JpegIo *>(jd->device);
-  size_t left = io->len - io->pos;
-  if (n > left) n = left;
-  if (buf) memcpy(buf, io->data + io->pos, n);
-  io->pos += n;
-  return n;
-}
-
-int jpegOut(JDEC *jd, void *bitmap, JRECT *r) {
-  auto *io = static_cast<JpegIo *>(jd->device);
-  const uint8_t *s = static_cast<const uint8_t *>(bitmap); // RGB888 (JD_FORMAT 0)
-  int bw = r->right - r->left + 1;
-  int n = bw;
-  if (r->left + n > io->w) n = io->w - r->left;
-  for (int y = r->top; y <= r->bottom && y < io->h; ++y) {
-    uint8_t *d = io->out + ((size_t)y * (size_t)io->w + r->left) * 2;
-    for (int x = 0; x < n; ++x) {
-      const uint8_t *p = s + x * 3;
-      uint16_t c = (uint16_t)((p[0] & 0xF8) << 8 | (p[1] & 0xFC) << 3 | p[2] >> 3);
-      d[x * 2] = (uint8_t)(c >> 8);
-      d[x * 2 + 1] = (uint8_t)c;
-    }
-    s += (size_t)bw * 3;
+// Decodes a baseline JPEG to RGB565, high byte first (LV_COLOR_16_SWAP), using
+// Espressif's esp_new_jpeg. out must be 16-byte aligned. targetW/targetH may
+// be 0 for full size, or multiples of 8 (at least 1/8 of the source) to scale
+// during decode. w and h receive the output size.
+bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, uint16_t targetW, uint16_t targetH, int &w,
+              int &h) {
+  if (!jpg || len < 4 || !out || (reinterpret_cast<uintptr_t>(out) & 15u)) return false;
+  jpeg_dec_config_t cfg = {};
+  cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_BE;
+  cfg.scale = {targetW, targetH};
+  cfg.rotate = JPEG_ROTATE_0D;
+  cfg.block_enable = false;
+  jpeg_dec_handle_t dec = nullptr;
+  if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) return false;
+  jpeg_dec_io_t io = {};
+  io.inbuf = const_cast<uint8_t *>(jpg);
+  io.inbuf_len = (int)len;
+  jpeg_dec_header_info_t hdr = {};
+  int outLen = 0;
+  bool ok = jpeg_dec_parse_header(dec, &io, &hdr) == JPEG_ERR_OK &&
+            jpeg_dec_get_outbuf_len(dec, &outLen) == JPEG_ERR_OK && outLen > 0 && (size_t)outLen <= cap;
+  if (ok) {
+    io.outbuf = out;
+    ok = jpeg_dec_process(dec, &io) == JPEG_ERR_OK;
   }
-  return 1;
-}
-
-// Decodes a baseline JPEG to RGB565 (high byte first) at 1/2^scale size
-// (scale 0..3). w and h are the output size.
-// work: a kJpegWork area that only this caller uses.
-bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, uint8_t scale, uint8_t *work, int &w, int &h) {
-  if (!jpg || len < 4 || scale > 3 || !work) return false;
-  JDEC jd;
-  JpegIo io{jpg, len, 0, out, 0, 0};
-  if (jd_prepare(&jd, jpegIn, work, kJpegWork, &io) != JDR_OK) return false;
-  io.w = (jd.width + (1 << scale) - 1) >> scale;
-  io.h = (jd.height + (1 << scale) - 1) >> scale;
-  if (io.w <= 0 || io.h <= 0 || (size_t)io.w * (size_t)io.h * 2 > cap) return false;
-  if (jd_decomp(&jd, jpegOut, scale) != JDR_OK) return false;
-  w = io.w;
-  h = io.h;
+  jpeg_dec_close(dec);
+  if (!ok) return false;
+  int outW = targetW ? (int)targetW : (int)hdr.width;
+  int outH = targetH ? (int)targetH : (int)hdr.height;
+  if (outW <= 0 || outH <= 0 || (size_t)outW * (size_t)outH * 2 != (size_t)outLen) return false;
+  w = outW;
+  h = outH;
   return true;
 }
 
@@ -678,7 +656,7 @@ void decodeTask(void *) {
       int idx = 1 - s_shown;
       int w = 0, h = 0;
       if (decodeTo(s_decBuf, s_decLen, reinterpret_cast<uint8_t *>(s_fb[idx]),
-                   (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, s_decScale, s_decWork, w, h)) {
+                   (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, s_decTargetW, s_decTargetH, w, h)) {
         s_uiPending = true;
         if (EventBus::postUi(EventType::CamFrame, idx, w | h << 16)) {
           shown = true;
@@ -704,7 +682,9 @@ void queueFrame(const Node &n, uint32_t now) {
   if (!s_decBusy && s_decTask && s_asm.length() <= kDecodeCap) {
     memcpy(s_decBuf, s_asm.data(), s_asm.length());
     s_decLen = s_asm.length();
-    s_decScale = s_asm.res() == (uint8_t)Res::Vga ? 1 : 0; // 640x480 is shown at 320x240
+    bool vga = s_asm.res() == (uint8_t)Res::Vga;
+    s_decTargetW = vga ? CameraLink::kFrameW : 0; // 640x480 is shown at 320x240
+    s_decTargetH = vga ? CameraLink::kFrameH : 0;
     s_decBusy = true;
     xTaskNotifyGive(s_decTask);
     queued = true;
@@ -737,11 +717,19 @@ void saveSnapshot(const uint8_t *jpg, size_t len) {
   }
   int w = 0, h = 0;
   uint8_t res = s_asm.res();
-  uint8_t sc = res == (uint8_t)Res::Qqvga ? 1 : res == (uint8_t)Res::Vga ? 3 : 2; // 80x60 thumbnail
-  if (decodeTo(jpg, len, reinterpret_cast<uint8_t *>(snap->px), sizeof(snap->px), sc, s_jpegWork, w, h)) {
-    snap->w = (uint16_t)w;
-    snap->h = (uint16_t)h;
+  // esp_new_jpeg requires 16-byte aligned output and scale dimensions in
+  // multiples of 8 (80x60 has 60 % 8 != 0), so decode to 160x120 and halve.
+  constexpr int kTmpW = CameraLink::kThumbW * 2, kTmpH = CameraLink::kThumbH * 2;
+  constexpr size_t kTmpBytes = (size_t)kTmpW * kTmpH * 2;
+  auto *tmp = static_cast<uint8_t *>(heap_caps_aligned_alloc(16, kTmpBytes, MALLOC_CAP_SPIRAM));
+  uint16_t tw = res == (uint8_t)Res::Qqvga ? 0 : kTmpW;
+  uint16_t th = res == (uint8_t)Res::Qqvga ? 0 : kTmpH;
+  if (tmp && decodeTo(jpg, len, tmp, kTmpBytes, tw, th, w, h) && w == kTmpW && h == kTmpH) {
+    oslogic::halveRgb565be(tmp, w, h, reinterpret_cast<uint8_t *>(snap->px));
+    snap->w = CameraLink::kThumbW;
+    snap->h = CameraLink::kThumbH;
   }
+  heap_caps_free(tmp);
   Log::printf("camera: snapshot %s (%u bytes)\n", snap->path, (unsigned)len);
   UiEvent ev;
   ev.type = EventType::CamSnapshot;
@@ -1364,12 +1352,12 @@ void begin() {
   auto *store = static_cast<uint8_t *>(heap_caps_malloc((size_t)kRxDepth * sizeof(Rx), MALLOC_CAP_SPIRAM));
   if (store) s_rx = xQueueCreateStatic(kRxDepth, sizeof(Rx), store, &qs);
   s_asmBuf = static_cast<uint8_t *>(heap_caps_malloc(kMaxFrameBytes, MALLOC_CAP_SPIRAM));
-  for (auto &fb : s_fb)
-    fb = static_cast<uint16_t *>(heap_caps_calloc((size_t)kFrameW * kFrameH, 2, MALLOC_CAP_SPIRAM));
-  s_jpegWork = static_cast<uint8_t *>(heap_caps_malloc(kJpegWork, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-  s_decWork = static_cast<uint8_t *>(heap_caps_malloc(kJpegWork, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  for (auto &fb : s_fb) {
+    fb = static_cast<uint16_t *>(heap_caps_aligned_alloc(16, (size_t)kFrameW * kFrameH * 2, MALLOC_CAP_SPIRAM));
+    if (fb) memset(fb, 0, (size_t)kFrameW * kFrameH * 2);
+  }
   s_decBuf = static_cast<uint8_t *>(heap_caps_malloc(kDecodeCap, MALLOC_CAP_SPIRAM));
-  if (!s_mx || !s_cmd || !s_rx || !s_asmBuf || !s_fb[0] || !s_fb[1] || !s_jpegWork || !s_decWork || !s_decBuf) {
+  if (!s_mx || !s_cmd || !s_rx || !s_asmBuf || !s_fb[0] || !s_fb[1] || !s_decBuf) {
     Log::printf("camera: not enough memory, camera nodes disabled\n");
     return;
   }

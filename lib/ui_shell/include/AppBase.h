@@ -11,11 +11,11 @@ enum class AppId : uint8_t {
   Phone = 0, Messages, Weather, News, Clock, Calculator, Notes, Files, Calendar, Contacts, Mail, Browser,
   Maps, Tasks, Reminders, Journal, Shopping, Habits, Water, Breathe, Wallet, Books, Compass, Bookmarks,
   Convert, TipSplit, Percent, Password, Morse, Binary, Colors, Flashlight, Dice, Coin, Random, Multiply,
-  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About,
+  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About, AiAssistant, AppStore,
   Count
 };
 constexpr int kAppCount = (int)AppId::Count;
-static_assert(kAppCount == 44, "PocketlumeOS ships exactly 44 apps");
+static_assert(kAppCount == 46, "PocketlumeOS ships exactly 46 apps");
 
 struct Intent {
   const char *action = nullptr; // "dial", "thread", "compose", "open_url", "open_path", "create", "mecard", ...
@@ -43,8 +43,12 @@ public:
   virtual bool onThemeChanged() { return false; }
 
 protected:
-  // network GET whose result is routed back to this app's onEvent (NetResult)
+  // network GET/POST whose result is routed back to this app's onEvent (NetResult)
   uint32_t netGet(const char *url, ParseKind kind, uint32_t maxBytes = 64 * 1024);
+  uint32_t netGetAuth(const char *url, const char *authName, const char *authVal, ParseKind kind,
+                      uint32_t maxBytes = 64 * 1024, uint32_t timeoutMs = 15000);
+  uint32_t netPostJson(const char *url, const char *authName, const char *authVal, const char *jsonBody,
+                       uint32_t maxBytes = 64 * 1024, uint32_t timeoutMs = 30000);
   uint32_t ping(const char *host);
   void track(uint32_t requestId); // route any other request id (fs jobs, mail) to this app
 };

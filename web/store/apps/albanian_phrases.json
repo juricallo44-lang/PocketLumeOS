@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "id": "albanian_phrases",
+  "name": "Albanian Phrases",
+  "version": "1.0.0",
+  "type": "flashcards",
+  "cards": [
+    { "front": "Mirëmëngjes", "back": "Good morning" },
+    { "front": "Mirëdita", "back": "Good afternoon" },
+    { "front": "Mirëmbrëma", "back": "Good evening" },
+    { "front": "Natën e mirë", "back": "Good night" },
+    { "front": "Si jeni?", "back": "How are you?" },
+    { "front": "Shumë mirë, faleminderit!", "back": "Very well, thank you!" },
+    { "front": "Çfarë bëni?", "back": "What are you doing?" },
+    { "front": "Të lutem", "back": "Please" },
+    { "front": "Më falni", "back": "Excuse me / Sorry" },
+    { "front": "Gëzuar!", "back": "Cheers! / Congratulations!" },
+    { "front": "Mirëupafshim!", "back": "Goodbye!" },
+    { "front": "Sa kushton kjo?", "back": "How much does this cost?" }
+  ]
+}

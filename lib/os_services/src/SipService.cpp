@@ -19,8 +19,10 @@
 #include "ChatService.h"
 #include "EventBus.h"
 #include "Log.h"
+#include "MessageStores.h"
 #include "Settings.h"
 #include "SystemState.h"
+#include "TimeService.h"
 #include "os_logic/media.h"
 #include "os_logic/misc.h"
 #include "os_logic/rtp.h"
@@ -36,14 +38,14 @@ namespace {
 // ---------------------------------------------------------------- constants
 constexpr const char *kNs = "sip";
 constexpr const char *kUserAgent = "PocketlumeOS/1.0";
-constexpr const char *kAllow = "INVITE, ACK, CANCEL, BYE, OPTIONS, INFO";
+constexpr const char *kAllow = "INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, MESSAGE";
 constexpr const char *kStunHost = "stun.linphone.org";
 constexpr uint16_t kStunPort = 3478;
 constexpr uint16_t kRtpPortBase = 7078;
-constexpr size_t kMsgMax = 4096;       // largest SIP message handled
+constexpr size_t kMsgMax = 12288;      // largest SIP message handled (Linphone INVITEs with ICE/SDP can exceed 4 KB)
 constexpr size_t kStreamMax = 2 * kMsgMax;
 constexpr uint32_t kRegExpires = 600;
-constexpr uint32_t kKeepAliveMs = 25000;
+constexpr uint32_t kKeepAliveMs = 15000;
 constexpr uint32_t kT1 = 500, kT2 = 4000, kTimerB = 32000;
 constexpr uint32_t kRingTimeoutMs = 60000;    // unanswered incoming call
 constexpr uint32_t kAnswerTimeoutMs = 90000;  // outgoing call ringing without answer
@@ -75,19 +77,23 @@ SipService::CallInfo s_info;
 volatile bool s_muted = false;
 
 // ---------------------------------------------------------------- commands
-enum class Op : uint8_t { Apply, Call, Answer, Decline, Hangup };
+enum class Op : uint8_t { Apply, Call, Answer, Decline, Hangup, SendMsg };
 struct Cmd {
   Op op;
   char arg[160];
+  char *text; // PSRAM via EventBus::dupString; freed in drainCommands
+  uint32_t seq;
 };
 QueueHandle_t s_cmdQ = nullptr;
 
-void enqueue(Op op, const char *arg = nullptr) {
+void enqueue(Op op, const char *arg = nullptr, const char *text = nullptr, uint32_t seq = 0) {
   if (!s_cmdQ) return;
   Cmd c = {};
   c.op = op;
+  c.seq = seq;
   if (arg) strlcpy(c.arg, arg, sizeof(c.arg));
-  xQueueSend(s_cmdQ, &c, pdMS_TO_TICKS(20));
+  if (text && text[0]) c.text = EventBus::dupString(text);
+  if (xQueueSend(s_cmdQ, &c, pdMS_TO_TICKS(20)) != pdTRUE && c.text) heap_caps_free(c.text);
 }
 
 // ---------------------------------------------------------------- task state
@@ -122,7 +128,25 @@ struct Tx { // client transaction (or our 2xx awaiting ACK) with UDP retransmiss
   bool capT2 = true;   // non-INVITE and 2xx retransmits cap at T2
   bool provisional = false;
 };
-Tx s_regTx, s_invTx, s_byeTx, s_ansTx;
+Tx s_regTx, s_invTx, s_byeTx, s_ansTx, s_msgTx;
+
+struct MsgCtx {
+  bool active = false;
+  char callId[48] = "";
+  char tag[20] = "";
+  char ruri[160] = "";
+  char text[512] = "";
+  uint32_t seq = 0;
+  uint32_t cseq = 1;
+  bool authTried = false;
+  ol::DigestChallenge ch = {};
+  bool haveCh = false;
+  bool proxy = false;
+  uint32_t nc = 0;
+};
+MsgCtx s_msg;
+char s_rxMsgKeys[4][80] = {};
+int s_rxMsgKeyIdx = 0;
 
 struct RegCtx {
   char callId[48];
@@ -149,8 +173,8 @@ struct CallCtx {
   char remoteHdr[256]; // To with the peer's tag (outgoing) / the INVITE's From (incoming)
   char ruri[160];      // INVITE request URI (outgoing)
   char target[192];    // peer's Contact: request URI of in-dialog requests
-  char routes[512];    // route set ("" = none)
-  char respHdrs[1536]; // incoming: Via/From/To/Call-ID/CSeq/Record-Route lines for our responses
+  char routes[1024];   // route set ("" = none)
+  char respHdrs[3072]; // incoming: Via/From/To/Call-ID/CSeq/Record-Route lines for our responses
   uint32_t invCseq, localCseq, inCseq;
   char invBranch[24];
   char invTo[200];     // To of a non-2xx final response (for its ACK)
@@ -344,6 +368,9 @@ bool connOpen(Transport t, char *why, size_t cap) {
       textf(why, cap, "Could not connect to %s (TCP)", s_cur.server);
       return false;
     }
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
     s_conn.fd = fd;
     s_conn.localPort = localPortOf(fd);
     return true;
@@ -493,8 +520,11 @@ const char *contactHost() { return s_conn.pubIp[0] ? s_conn.pubIp : s_conn.local
 uint16_t contactPort() { return s_conn.pubIp[0] && s_conn.pubPort ? s_conn.pubPort : s_conn.localPort; }
 
 void addVia(ol::SipWriter &w, const char *branch) {
-  w.headerf("Via", "SIP/2.0/%s %s:%u;branch=%s;rport", trName(s_conn.tr), s_conn.localIp,
-            (unsigned)s_conn.localPort, branch);
+  if (s_conn.tr == Transport::Udp)
+    w.headerf("Via", "SIP/2.0/UDP %s:%u;branch=%s;rport", s_conn.localIp, (unsigned)s_conn.localPort, branch);
+  else
+    w.headerf("Via", "SIP/2.0/%s %s:%u;branch=%s;rport;alias", trName(s_conn.tr), s_conn.localIp,
+              (unsigned)s_conn.localPort, branch);
 }
 
 void addContact(ol::SipWriter &w) {
@@ -668,9 +698,9 @@ void onRegisterResponse(const ol::SipMessage &m, uint32_t now) {
   s_regc.authFails = 0;
   s_regc.retryDelayMs = 30000;
   if (s_regc.expires == 0) return; // unregistered
-  // where the registrar saw us from: re-register once with that contact
+  // where the registrar saw us from: re-register once with that contact (UDP, TCP, and TLS)
   ol::SipVia via;
-  if (s_conn.tr == Transport::Udp && m.header("Via") && ol::parseVia(m.header("Via"), via) && via.received[0] &&
+  if (m.header("Via") && ol::parseVia(m.header("Via"), via) && via.received[0] &&
       via.rportValue > 0 && !s_regc.contactFixed) {
     s_regc.contactFixed = true;
     if (strcmp(via.received, contactHost()) || via.rportValue != contactPort()) {
@@ -739,23 +769,23 @@ bool mediaOpen() {
   if (s_media.rtp < 0) return false;
   strlcpy(s_media.pubIp, s_conn.pubIp[0] ? s_conn.pubIp : s_conn.localIp, sizeof(s_media.pubIp));
   s_media.pubPort = s_media.localPort;
-  sockaddr_in stun;
-  if (resolve(kStunHost, kStunPort, stun)) {
+  static sockaddr_in s_stunCache = {};
+  static bool s_stunCached = false;
+  if (!s_stunCached && resolve(kStunHost, kStunPort, s_stunCache)) s_stunCached = true;
+  if (s_stunCached) {
     uint8_t tx[12], buf[256];
-    for (int attempt = 0; attempt < 2; ++attempt) {
-      sendStun(s_media.rtp, tx, stun);
-      uint32_t t0 = millis();
-      while (millis() - t0 < 400) {
-        if (!waitFd(s_media.rtp, false, 400 - (millis() - t0))) break;
-        int n = recv(s_media.rtp, buf, sizeof(buf), 0);
-        uint32_t ip;
-        uint16_t port;
-        if (n > 0 && ol::stunParseBindingResponse(buf, (size_t)n, tx, ip, port)) {
-          snprintf(s_media.pubIp, sizeof(s_media.pubIp), "%u.%u.%u.%u", (unsigned)(ip >> 24),
-                   (unsigned)((ip >> 16) & 255), (unsigned)((ip >> 8) & 255), (unsigned)(ip & 255));
-          s_media.pubPort = port;
-          return true;
-        }
+    sendStun(s_media.rtp, tx, s_stunCache);
+    uint32_t t0 = millis();
+    while (millis() - t0 < 180) {
+      if (!waitFd(s_media.rtp, false, 180 - (millis() - t0))) break;
+      int n = recv(s_media.rtp, buf, sizeof(buf), 0);
+      uint32_t ip;
+      uint16_t port;
+      if (n > 0 && ol::stunParseBindingResponse(buf, (size_t)n, tx, ip, port)) {
+        snprintf(s_media.pubIp, sizeof(s_media.pubIp), "%u.%u.%u.%u", (unsigned)(ip >> 24),
+                 (unsigned)((ip >> 16) & 255), (unsigned)((ip >> 8) & 255), (unsigned)(ip & 255));
+        s_media.pubPort = port;
+        return true;
       }
     }
   }
@@ -1292,6 +1322,188 @@ void onZombieResponse(const ol::SipMessage &m) {
   s_call = live;
 }
 
+void postMsgAck(const char *peerUri, uint32_t seq, bool ok) {
+  SipChatStore::setState(peerUri, seq, ok ? 1 : 2);
+  UiEvent ev;
+  ev.type = EventType::SipMsgAck;
+  ev.requestId = seq;
+  ev.i0 = ok ? 1 : 0;
+  ev.payload = EventBus::dupString(peerUri);
+  EventBus::postUi(ev, 20);
+}
+
+void sendSipMessagePacket() {
+  char branch[24];
+  ol::sipNewBranch(rng32, nullptr, branch);
+  ol::SipWriter w(s_msgTx.buf, kMsgMax);
+  w.requestLine("MESSAGE", s_msg.ruri);
+  addVia(w, branch);
+  w.header("Max-Forwards", "70");
+  w.headerf("From", "<sip:%s@%s>;tag=%s", s_cur.user, s_cur.server, s_msg.tag);
+  w.headerf("To", "<%s>", s_msg.ruri);
+  w.header("Call-ID", s_msg.callId);
+  w.headerf("CSeq", "%u MESSAGE", (unsigned)s_msg.cseq);
+  w.header("User-Agent", kUserAgent);
+  if (s_msg.haveCh) addAuth(w, s_msg.ch, s_msg.proxy, s_msg.nc, "MESSAGE", s_msg.ruri);
+  size_t n = w.finish("text/plain; charset=utf-8", s_msg.text, strlen(s_msg.text));
+  if (!n) {
+    s_msg.active = false;
+    postMsgAck(s_msg.ruri, s_msg.seq, false);
+    return;
+  }
+  txStart(s_msgTx, n, false, 12000);
+}
+
+void doSendMessage(const char *uri, const char *text, uint32_t seq) {
+  if (s_msg.active) {
+    postMsgAck(uri, seq, false);
+    return;
+  }
+  if (s_reg != RegState::Registered || s_conn.fd < 0) {
+    postMsgAck(uri, seq, false);
+    return;
+  }
+  s_msg = MsgCtx{};
+  s_msg.active = true;
+  s_msg.seq = seq;
+  s_msg.cseq = 1;
+  strlcpy(s_msg.ruri, uri, sizeof(s_msg.ruri));
+  strlcpy(s_msg.text, text, sizeof(s_msg.text));
+  char rnd[24];
+  ol::sipRandomHex(rng32, nullptr, rnd, 16);
+  snprintf(s_msg.callId, sizeof(s_msg.callId), "%s@%s", rnd, s_conn.localIp[0] ? s_conn.localIp : "pocketlume");
+  ol::sipRandomHex(rng32, nullptr, s_msg.tag, 10);
+  sendSipMessagePacket();
+}
+
+void onMessageResponse(const ol::SipMessage &m) {
+  if (!s_msg.active) return;
+  int st = m.status();
+  if (st < 200) return;
+  s_msgTx.active = false;
+  if ((st == 401 || st == 407) && !s_msg.authTried) {
+    const char *hdr = st == 407 ? m.header("Proxy-Authenticate") : m.header("WWW-Authenticate");
+    if (hdr && ol::parseDigestChallenge(hdr, s_msg.ch)) {
+      s_msg.haveCh = true;
+      s_msg.proxy = (st == 407);
+      s_msg.nc = 1;
+      s_msg.authTried = true;
+      ++s_msg.cseq;
+      sendSipMessagePacket();
+      return;
+    }
+  }
+  bool ok = (st >= 200 && st < 300);
+  char uri[128];
+  strlcpy(uri, s_msg.ruri, sizeof(uri));
+  uint32_t seq = s_msg.seq;
+  s_msg.active = false;
+  postMsgAck(uri, seq, ok);
+}
+
+void onIncomingMessage(const ol::SipMessage &m) {
+  sendResponse(m, 200);
+  const char *cid = m.callId() ? m.callId() : "";
+  uint32_t cs = 0;
+  char cm[16] = "";
+  m.cseq(cs, cm, sizeof(cm));
+  char key[80];
+  snprintf(key, sizeof(key), "%s/%u", cid, (unsigned)cs);
+  for (int i = 0; i < 4; ++i)
+    if (!strcmp(s_rxMsgKeys[i], key)) return; // retransmission
+  strlcpy(s_rxMsgKeys[s_rxMsgKeyIdx], key, sizeof(s_rxMsgKeys[0]));
+  s_rxMsgKeyIdx = (s_rxMsgKeyIdx + 1) & 3;
+
+  const char *ct = m.header("Content-Type");
+  Log::printf("sip: incoming MESSAGE ct=%s len=%u\n", ct ? ct : "(none)", (unsigned)m.bodyLen());
+  if (!m.body() || m.bodyLen() == 0) return;
+
+  const char *payload = m.body();
+  size_t payloadLen = m.bodyLen();
+  if (ct && strncasecmp(ct, "message/cpim", 12) == 0) {
+    // RFC 3862 CPIM envelope (used by Linphone mobile/desktop):
+    // <outer headers>\r\n\r\n<inner headers>\r\n\r\n<plain text body>
+    const char *end = payload + payloadLen;
+    auto findBlank = [](const char *p, const char *e) -> const char * {
+      for (const char *q = p; q + 1 < e; ++q) {
+        if (q + 3 < e && q[0] == '\r' && q[1] == '\n' && q[2] == '\r' && q[3] == '\n') return q + 4;
+        if (q[0] == '\n' && q[1] == '\n') return q + 2;
+      }
+      return nullptr;
+    };
+    const char *inner = findBlank(payload, end);
+    if (!inner || inner >= end) return;
+    const char *body = findBlank(inner, end);
+    if (!body || body >= end) return;
+    // Check inner Content-Type: only accept text/plain (skip imdn delivery receipts, etc.)
+    bool innerText = true;
+    for (const char *line = inner; line < body; ) {
+      const char *nl = static_cast<const char *>(memchr(line, '\n', (size_t)(body - line)));
+      size_t ll = nl ? (size_t)(nl - line) : (size_t)(body - line);
+      if (ll >= 13 && strncasecmp(line, "Content-Type:", 13) == 0) {
+        const char *v = line + 13;
+        while (v < line + ll && (*v == ' ' || *v == '\t')) ++v;
+        innerText = (size_t)(line + ll - v) >= 10 && strncasecmp(v, "text/plain", 10) == 0;
+        break;
+      }
+      if (!nl) break;
+      line = nl + 1;
+    }
+    if (!innerText) return;
+    payload = body;
+    payloadLen = (size_t)(end - body);
+  } else if (ct && strncasecmp(ct, "text/plain", 10) != 0) {
+    return;
+  }
+
+  const char *from = m.header("From");
+  if (!from) return;
+  char rawUri[128] = "";
+  if (!ol::sipUriOf(from, rawUri, sizeof(rawUri))) return;
+  char normUri[128] = "";
+  if (!ol::sipNormalizeTarget(rawUri, s_cur.server, normUri, sizeof(normUri))) strlcpy(normUri, rawUri, sizeof(normUri));
+
+  char disp[48] = "";
+  Contact c;
+  if (ContactsStore::findBySip(normUri, c)) strlcpy(disp, c.name, sizeof(disp));
+  else if (!ol::sipDisplayName(from, disp, sizeof(disp)) || !disp[0]) ol::sipShortAddress(normUri, disp, sizeof(disp));
+
+  char rawBody[600];
+  size_t bl = payloadLen < sizeof(rawBody) - 1 ? payloadLen : sizeof(rawBody) - 1;
+  memcpy(rawBody, payload, bl);
+  rawBody[bl] = '\0';
+  char clean[512];
+  ol::sanitizeText(rawBody, clean, sizeof(clean));
+  if (!clean[0]) return;
+
+  uint32_t ts = (uint32_t)TimeService::now();
+  uint32_t seq = SipChatStore::nextSeq();
+  SipChatMsg sm = {};
+  strlcpy(sm.peerUri, normUri, sizeof(sm.peerUri));
+  strlcpy(sm.peerName, disp, sizeof(sm.peerName));
+  sm.seq = seq;
+  sm.ts = ts;
+  sm.outgoing = false;
+  sm.state = 1;
+  strlcpy(sm.text, clean, sizeof(sm.text));
+  SipChatStore::append(sm);
+
+  auto *evMsg = static_cast<SipService::TextMsg *>(EventBus::alloc(sizeof(SipService::TextMsg)));
+  if (!evMsg) return;
+  strlcpy(evMsg->peerUri, normUri, sizeof(evMsg->peerUri));
+  strlcpy(evMsg->peerName, disp, sizeof(evMsg->peerName));
+  strlcpy(evMsg->text, clean, sizeof(evMsg->text));
+  evMsg->ts = ts;
+  evMsg->seq = seq;
+  evMsg->outgoing = false;
+  evMsg->state = 1;
+  UiEvent ev;
+  ev.type = EventType::SipMessage;
+  ev.payload = evMsg;
+  ev.len = sizeof(SipService::TextMsg);
+  EventBus::postUi(ev, 20);
+}
+
 void handleResponse(const ol::SipMessage &m, uint32_t now) {
   uint32_t cs = 0;
   char meth[16] = "";
@@ -1300,6 +1512,10 @@ void handleResponse(const ol::SipMessage &m, uint32_t now) {
   if (!cid) return;
   if (!strcmp(cid, s_regc.callId) && !strcmp(meth, "REGISTER")) {
     onRegisterResponse(m, now);
+    return;
+  }
+  if (s_msg.active && !strcmp(cid, s_msg.callId) && !strcmp(meth, "MESSAGE")) {
+    onMessageResponse(m);
     return;
   }
   if (s_zombieOn && !strcmp(cid, s_zombie->callId) && !strcmp(meth, "INVITE")) {
@@ -1396,6 +1612,7 @@ void onNewInvite(const ol::SipMessage &m, uint32_t now) {
   hw.headerf("CSeq", "%u INVITE", (unsigned)s_call->inCseq);
   for (int i = 0; i < m.headerCount("Record-Route"); ++i) hw.header("Record-Route", m.header("Record-Route", i));
   if (!hw.ok()) {
+    Log::printf("sip: incoming INVITE rejected 500 (headers too large)\n");
     rejectInvite(m, 500);
     resetCall();
     return;
@@ -1407,6 +1624,7 @@ void onNewInvite(const ol::SipMessage &m, uint32_t now) {
   int pt = -1;
   s_call->haveOffer = m.body() && m.bodyLen() && ol::parseSdp(m.body(), m.bodyLen(), s_call->offer);
   if (s_call->haveOffer && !acceptableSdp(s_call->offer, pt, why, sizeof(why))) {
+    Log::printf("sip: incoming INVITE rejected 488: %s\n", why);
     s_call->st = CallState::Incoming; // so endCall reports it
     sendCallResponse(488);
     s_call->declined = true;
@@ -1543,18 +1761,22 @@ void handleRequest(const ol::SipMessage &m, uint32_t now) {
     return;
   }
   if (!strcmp(meth, "OPTIONS")) {
-    const char *extra[2] = {"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO", "Accept: application/sdp"};
+    const char *extra[2] = {"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, MESSAGE",
+                            "Accept: application/sdp, text/plain"};
     size_t n = respondTo(m, 200, nullptr, s_tx, kMsgMax, extra, 2);
     if (n) connSend(s_tx, n);
+    return;
+  }
+  if (!strcmp(meth, "MESSAGE")) {
+    onIncomingMessage(m);
     return;
   }
   if (!strcmp(meth, "INFO")) {
     sendResponse(m, ours ? 200 : 481);
     return;
   }
-  if (!strcmp(meth, "MESSAGE") || !strcmp(meth, "SUBSCRIBE") || !strcmp(meth, "REFER") ||
-      !strcmp(meth, "UPDATE") || !strcmp(meth, "PRACK")) {
-    const char *extra[1] = {"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO"};
+  if (!strcmp(meth, "SUBSCRIBE") || !strcmp(meth, "REFER") || !strcmp(meth, "UPDATE") || !strcmp(meth, "PRACK")) {
+    const char *extra[1] = {"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, MESSAGE"};
     size_t n = respondTo(m, 405, nullptr, s_tx, kMsgMax, extra, 1);
     if (n) connSend(s_tx, n);
     return;
@@ -1657,7 +1879,9 @@ void drainCommands(uint32_t now) {
       }
       break;
     case Op::Hangup: doHangup("Call cancelled"); break;
+    case Op::SendMsg: doSendMessage(c.arg, c.text ? c.text : "", c.seq); break;
     }
+    if (c.text) heap_caps_free(c.text);
   }
 }
 
@@ -1702,6 +1926,13 @@ void timers(uint32_t now) {
     endCall(s_regc.fellBack || s_conn.tr != Transport::Udp ? "No response from server" : "No answer");
   if (txPoll(s_ansTx, now) && s_call && s_call->st == CallState::Active) sendBye("Connection problem (no ACK)");
   txPoll(s_byeTx, now);
+  if (s_msg.active && txPoll(s_msgTx, now)) {
+    char uri[128];
+    strlcpy(uri, s_msg.ruri, sizeof(uri));
+    uint32_t seq = s_msg.seq;
+    s_msg.active = false;
+    postMsgAck(uri, seq, false);
+  }
 
   if (s_cur.enabled && s_netUp) {
     if (s_reg == RegState::Registered && (int32_t)(now - s_regc.refreshAtMs) >= 0 && !s_regTx.active) {
@@ -1778,12 +2009,12 @@ namespace SipService {
 
 void begin() {
   s_lock = xSemaphoreCreateMutex();
-  s_cmdQ = xQueueCreate(8, sizeof(Cmd));
+  s_cmdQ = xQueueCreate(4, sizeof(Cmd));
   s_rx = static_cast<char *>(heap_caps_malloc(kMsgMax + 1, MALLOC_CAP_SPIRAM));
   s_tx = static_cast<char *>(heap_caps_malloc(kMsgMax, MALLOC_CAP_SPIRAM));
   s_stream = static_cast<char *>(heap_caps_malloc(kStreamMax, MALLOC_CAP_SPIRAM));
   s_lastResp = static_cast<char *>(heap_caps_malloc(kMsgMax, MALLOC_CAP_SPIRAM));
-  Tx *txs[4] = {&s_regTx, &s_invTx, &s_byeTx, &s_ansTx};
+  Tx *txs[5] = {&s_regTx, &s_invTx, &s_byeTx, &s_ansTx, &s_msgTx};
   for (Tx *t : txs) t->buf = static_cast<char *>(heap_caps_malloc(kMsgMax, MALLOC_CAP_SPIRAM));
   s_call = psramNew<CallCtx>();
   s_zombie = psramNew<CallCtx>();
@@ -1796,7 +2027,7 @@ void begin() {
 
 void task(void *) {
   bool ok = s_rx && s_tx && s_stream && s_lastResp && s_call && s_zombie && s_jb && s_regTx.buf && s_invTx.buf &&
-            s_byeTx.buf && s_ansTx.buf && s_cmdQ;
+            s_byeTx.buf && s_ansTx.buf && s_msgTx.buf && s_cmdQ;
   if (!ok) {
     setReg(RegState::Failed, "Failed: out of memory");
     vTaskDelete(nullptr);
@@ -1900,6 +2131,43 @@ bool call(const char *target, char *why, size_t whyCap) {
   }
   enqueue(Op::Call, uri);
   return true;
+}
+
+uint32_t sendMessage(const char *target, const char *text, char *why, size_t whyCap) {
+  Account a = account();
+  if (!a.enabled || !a.user[0] || !hasPassword()) {
+    if (why && whyCap) strlcpy(why, "Set up your Linphone account first (Phone > Internet)", whyCap);
+    return 0;
+  }
+  if (regState() != RegState::Registered) {
+    if (why && whyCap) strlcpy(why, "Linphone is not registered yet", whyCap);
+    return 0;
+  }
+  if (!text || !text[0]) {
+    if (why && whyCap) strlcpy(why, "Empty message", whyCap);
+    return 0;
+  }
+  char uri[128];
+  if (!ol::sipNormalizeTarget(target, a.server, uri, sizeof(uri))) {
+    if (why && whyCap) strlcpy(why, "Invalid Linphone address", whyCap);
+    return 0;
+  }
+  uint32_t seq = SipChatStore::nextSeq();
+  char disp[48] = "";
+  Contact c;
+  if (ContactsStore::findBySip(uri, c)) strlcpy(disp, c.name, sizeof(disp));
+  else ol::sipShortAddress(uri, disp, sizeof(disp));
+  SipChatMsg sm = {};
+  strlcpy(sm.peerUri, uri, sizeof(sm.peerUri));
+  strlcpy(sm.peerName, disp, sizeof(sm.peerName));
+  sm.seq = seq;
+  sm.ts = (uint32_t)TimeService::now();
+  sm.outgoing = true;
+  sm.state = 0;
+  strlcpy(sm.text, text, sizeof(sm.text));
+  SipChatStore::append(sm);
+  enqueue(Op::SendMsg, uri, sm.text, seq);
+  return seq;
 }
 
 void answer() { enqueue(Op::Answer); }

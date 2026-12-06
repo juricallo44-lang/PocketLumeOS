@@ -29,6 +29,7 @@ namespace Storage {
 bool begin();                 // mount LittleFS (format on first failure), SD, create folders, seed content
 bool littlefsMounted();
 bool sdMounted();
+bool remountSd();
 void lock();
 void unlock();
 

@@ -32,6 +32,17 @@ bool mount() {
   return s_mounted;
 }
 
+void unmount() {
+  if (s_mounted) SD_MMC.end();
+  s_mounted = false;
+  s_oneBit = false;
+}
+
+bool remount() {
+  unmount();
+  return mount();
+}
+
 bool mounted() { return s_mounted; }
 bool oneBitMode() { return s_oneBit; }
 

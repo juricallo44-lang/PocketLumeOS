@@ -113,6 +113,18 @@ bool begin() {
 bool littlefsMounted() { return s_lfs; }
 bool sdMounted() { return SdCard::mounted(); }
 
+bool remountSd() {
+  FsLock l;
+  if (!SdCard::remount()) return false;
+  char p[64];
+  static const char *const sdDirs[] = {"/books", "/music", "/photos", "/notes", "/recordings"};
+  for (const char *d : sdDirs) {
+    snprintf(p, sizeof(p), SD_ROOT "%s", d);
+    mkdirs(p);
+  }
+  return true;
+}
+
 bool exists(const char *path) {
   FsLock l;
   struct stat st;

@@ -301,6 +301,7 @@ public:
   }
 
   void onDestroy() override {
+    lv_async_call_cancel(asyncRenderMore, this);
     if (req_) NetService::cancel(req_);
     req_ = 0;
     if (navTimer_) lv_timer_del(navTimer_);
@@ -453,8 +454,11 @@ private:
   int nForms_ = 0;
   int nFields_ = 0;
   size_t formUsed_ = 0;
-  lv_timer_t *navTimer_ = nullptr; // form submits navigate outside the input's own event
+  lv_timer_t *navTimer_ = nullptr; // defer navigation outside the clicked widget's own event
   char pendingUrl_[256] = {0};
+  bool pendingPush_ = true;
+
+  static void asyncRenderMore(void *ud) { static_cast<BrowserApp *>(ud)->renderMore(); }
   // find in page
   int nBlocks_ = 0;
   lv_obj_t *findBar_ = nullptr;
@@ -539,6 +543,7 @@ private:
   }
 
   void clearContent() {
+    lv_async_call_cancel(asyncRenderMore, this);
     selLabel_ = nullptr;
     nBlocks_ = 0;
     lv_obj_clean(content_);
@@ -803,8 +808,14 @@ private:
     lv_obj_set_style_text_align(u, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *r = Ui::row(content_, 8);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    Ui::button(r, "Retry", true, [](void *ud) { static_cast<BrowserApp *>(ud)->reload(); }, this);
-    Ui::button(r, "Start page", false, [](void *ud) { static_cast<BrowserApp *>(ud)->navigate(kHome, true); }, this);
+    Ui::button(r, "Retry", true,
+               [](void *ud) {
+                 auto *self = static_cast<BrowserApp *>(ud);
+                 self->deferNavigate(self->cur_, false);
+               },
+               this);
+    Ui::button(r, "Start page", false, [](void *ud) { static_cast<BrowserApp *>(ud)->deferNavigate(kHome, true); },
+               this);
   }
 
   void showHome() {
@@ -863,7 +874,7 @@ private:
                   auto *self = static_cast<BrowserApp *>(c->app);
                   char url[256];
                   strlcpy(url, self->store_->homeUrl[c->idx], sizeof(url));
-                  self->navigate(url, true);
+                  self->deferNavigate(url, true);
                 },
                 &store_->hctx[n]);
     return n + 1;
@@ -1012,7 +1023,7 @@ private:
     if (pos_ < textLen_) {
       char t[48];
       snprintf(t, sizeof(t), "Show more (%u%% shown)", (unsigned)(pos_ * 100 / textLen_));
-      moreBtn_ = Ui::button(content_, t, false, [](void *ud) { static_cast<BrowserApp *>(ud)->renderMore(); }, this);
+      moreBtn_ = Ui::button(content_, t, false, [](void *ud) { lv_async_call(asyncRenderMore, ud); }, this);
       lv_obj_set_width(moreBtn_, lv_pct(100));
     }
     kickImages();
@@ -1237,8 +1248,9 @@ private:
 
   // Navigates from a timer: the input or button that asked is deleted by the
   // new page, which must not happen inside its own event.
-  void deferNavigate(const char *url) {
+  void deferNavigate(const char *url, bool push = true) {
     strlcpy(pendingUrl_, url, sizeof(pendingUrl_));
+    pendingPush_ = push;
     if (navTimer_) return;
     navTimer_ = lv_timer_create(
         [](lv_timer_t *t) {
@@ -1246,7 +1258,7 @@ private:
           self->navTimer_ = nullptr; // a one-shot timer deletes itself
           char url[256];
           strlcpy(url, self->pendingUrl_, sizeof(url));
-          self->navigate(url, true);
+          self->navigate(url, self->pendingPush_);
         },
         1, this);
     if (navTimer_) lv_timer_set_repeat_count(navTimer_, 1);
@@ -1432,7 +1444,7 @@ private:
       Toast::show(ToastKind::Info, "This kind of link can't be opened here");
       return;
     }
-    navigate(url, true);
+    deferNavigate(url, true);
   }
 
   // ------------------------------------------------------------ pictures

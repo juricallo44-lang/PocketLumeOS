@@ -212,8 +212,17 @@ private:
     n_ = 0;
     if (root_ == 1 && !sdReady()) {
       Ui::emptyState(list_, IconId::Files,
-                     "No SD card. Insert a FAT32-formatted microSD card and restart to browse it; books, music and "
-                     "photos are then also read from it.");
+                     "No SD card mounted. Insert a FAT32-formatted microSD card and tap Remount SD below.");
+      lv_obj_t *rb = Ui::button(
+          list_, LV_SYMBOL_REFRESH " Remount SD card", true,
+          [](void *ud) {
+            auto *self = static_cast<FilesApp *>(ud);
+            if (Storage::remountSd()) Toast::show(ToastKind::Success, "SD card mounted");
+            else Toast::show(ToastKind::Warning, "No SD card detected");
+            lv_async_call(asyncRefresh, self);
+          },
+          this);
+      lv_obj_set_width(rb, lv_pct(100));
       return;
     }
     if (!entries_) {
@@ -222,8 +231,9 @@ private:
     }
     if (!Storage::isDir(path_)) strlcpy(path_, kRoots[root_], sizeof(path_));
     n_ = Storage::listDir(path_, entries_, kMaxEntries);
+    if (n_ < 0) n_ = 0;
     s_sortMode = sort_;
-    qsort(entries_, (size_t)n_, sizeof(DirEntry), cmpEntries);
+    if (n_ > 1) qsort(entries_, (size_t)n_, sizeof(DirEntry), cmpEntries);
     if (n_ == 0) {
       Ui::emptyState(list_, IconId::Files, "This folder is empty.");
       return;

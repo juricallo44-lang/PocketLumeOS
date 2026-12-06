@@ -54,11 +54,13 @@ constexpr AppInfo kApps[] = {
     OS_APP(Camera, "Camera", "QR code maker for Wi-Fi, contacts, text and links"),
     OS_APP(Settings, "Settings", "Wi-Fi, display, sound, time, security and storage"),
     OS_APP(About, "About", "Device info, hardware checks and the user guide"),
+    OS_APP(AiAssistant, "AI Assistant", "Cloud AI chatbot powered by your Google Gemini or NVIDIA API key"),
+    OS_APP(AppStore, "App Store", "Install mini-apps from GitHub and update PocketlumeOS over Wi-Fi"),
 };
 #undef OS_APP
 
 constexpr int kCount = (int)(sizeof(kApps) / sizeof(kApps[0]));
-static_assert(kCount == 44, "the launcher table must list exactly 44 apps");
+static_assert(kCount == 46, "the launcher table must list exactly 46 apps");
 static_assert(kCount == kAppCount, "AppId and the registry table must agree");
 
 constexpr bool idsInOrder() {

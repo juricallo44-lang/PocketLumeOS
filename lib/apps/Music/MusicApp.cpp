@@ -122,6 +122,8 @@ public:
     ui_ = nullptr;
     lv_async_call_cancel(asyncBuild, this);
     lv_async_call_cancel(asyncRecs, this);
+    lv_async_call_cancel(asyncFillRows, this);
+    lv_async_call_cancel(asyncFillGroups, this);
     releaseArt();
     AudioService::micMonitor(false);
     if (AudioService::state() == AudioPlayState::Recording) AudioService::stopRecord();
@@ -231,6 +233,8 @@ private:
 
   static void asyncBuild(void *ud) { static_cast<MusicApp *>(ud)->build(); }
   static void asyncRecs(void *ud) { static_cast<MusicApp *>(ud)->fillRecordings(); }
+  static void asyncFillRows(void *ud) { static_cast<MusicApp *>(ud)->fillRows(); }
+  static void asyncFillGroups(void *ud) { static_cast<MusicApp *>(ud)->fillGroups(); }
   static MusicApp *self(lv_event_t *e) { return static_cast<MusicApp *>(lv_event_get_user_data(e)); }
   static int posOf(lv_event_t *e) { return (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)); }
 
@@ -256,6 +260,8 @@ private:
   }
 
   void clearPage() {
+    lv_async_call_cancel(asyncFillRows, this);
+    lv_async_call_cancel(asyncFillGroups, this);
     Keyboard::hide();
     releaseArt();
     if (AudioService::state() != AudioPlayState::Recording) AudioService::micMonitor(false);
@@ -472,7 +478,8 @@ private:
       snprintf(s, sizeof(s), "Scanning for music... %d files", MusicLib::scanned());
     } else {
       uint32_t total = 0;
-      for (int i = 0; i < MusicLib::count(); ++i) total += MusicLib::track(i)->durMs;
+      for (int i = 0; i < MusicLib::count(); ++i)
+        if (const MusicLib::Track *t = MusicLib::track(i)) total += t->durMs;
       char d[16];
       MusicLib::fmtDuration(total, d, sizeof(d));
       snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s of music%s", MusicLib::count(), d,
@@ -773,7 +780,7 @@ private:
   }
 
   void fillLibrary() {
-    if (!results_) return;
+    if (!results_ || !ids_ || !grpFirst_ || !grpCount_) return;
     lv_obj_clean(results_);
     listBox_ = moreBtn_ = nullptr;
     n_ = shown_ = 0; // the old rows are gone
@@ -781,6 +788,7 @@ private:
       n_ = 0;
       for (int i = 0; i < MusicLib::count() && n_ < kMaxIds; ++i) {
         const MusicLib::Track *t = MusicLib::track(i);
+        if (!t) continue;
         if (Kit::containsNoCase(t->title, query_) || Kit::containsNoCase(t->artist, query_) ||
             Kit::containsNoCase(t->album, query_))
           ids_[n_++] = (uint16_t)i;
@@ -837,6 +845,7 @@ private:
   }
 
   void buildTracks() {
+    if (!ids_) return;
     const Nav &nav = top();
     if (nav.list == List::Playlist && nav.param >= MusicLib::playlistCount()) {
       onBack();
@@ -844,14 +853,15 @@ private:
     }
     n_ = collect(nav);
     uint32_t total = 0;
-    for (int i = 0; i < n_; ++i) total += MusicLib::track(ids_[i])->durMs;
+    for (int i = 0; i < n_; ++i)
+      if (const MusicLib::Track *t = MusicLib::track(ids_[i])) total += t->durMs;
     char d[16], s[64];
     MusicLib::fmtDuration(total, d, sizeof(d));
-    if (nav.list == List::Album && n_) {
-      const MusicLib::Track *t = MusicLib::track(ids_[0]);
-      if (t->year) snprintf(s, sizeof(s), "%s  \xE2\x80\xA2  %u  \xE2\x80\xA2  %d songs, %s", MusicLib::artistOf(*t),
-                            t->year, n_, d);
-      else snprintf(s, sizeof(s), "%s  \xE2\x80\xA2  %d songs, %s", MusicLib::artistOf(*t), n_, d);
+    const MusicLib::Track *firstT = n_ ? MusicLib::track(ids_[0]) : nullptr;
+    if (nav.list == List::Album && firstT) {
+      if (firstT->year) snprintf(s, sizeof(s), "%s  \xE2\x80\xA2  %u  \xE2\x80\xA2  %d songs, %s",
+                                 MusicLib::artistOf(*firstT), firstT->year, n_, d);
+      else snprintf(s, sizeof(s), "%s  \xE2\x80\xA2  %d songs, %s", MusicLib::artistOf(*firstT), n_, d);
     } else {
       snprintf(s, sizeof(s), "%d %s, %s", n_, n_ == 1 ? "song" : "songs", d);
     }
@@ -886,6 +896,7 @@ private:
   // custom song row: icon or track number, title, artist + length, star, "..."
   lv_obj_t *trackRow(lv_obj_t *parent, int pos, int id) {
     const MusicLib::Track *t = MusicLib::track(id);
+    if (!t) return nullptr;
     lv_obj_t *r = lv_obj_create(parent);
     lv_obj_remove_style_all(r);
     lv_obj_add_style(r, Theme::card(), 0);
@@ -976,7 +987,7 @@ private:
   }
 
   void fillRows() {
-    if (!listBox_) return;
+    if (!listBox_ || !ids_ || !rows_) return;
     if (moreBtn_) {
       lv_obj_del(moreBtn_);
       moreBtn_ = nullptr;
@@ -990,7 +1001,7 @@ private:
     if (shown_ < n_) {
       char t[40];
       snprintf(t, sizeof(t), "Show more (%d)", n_ - shown_);
-      moreBtn_ = Ui::button(listBox_, t, false, [](void *ud) { static_cast<MusicApp *>(ud)->fillRows(); }, this);
+      moreBtn_ = Ui::button(listBox_, t, false, [](void *ud) { lv_async_call(asyncFillRows, ud); }, this);
       lv_obj_set_width(moreBtn_, lv_pct(100));
     }
   }
@@ -1022,10 +1033,11 @@ private:
   }
 
   void rowMenu(int pos) {
-    if (pos < 0 || pos >= n_) return;
+    if (!ids_ || pos < 0 || pos >= n_) return;
     menuPos_ = pos;
     menuId_ = ids_[pos];
     const MusicLib::Track *t = MusicLib::track(menuId_);
+    if (!t) return;
     if (top().page == Page::Queue) {
       static const char *const items[] = {"Play now", "Move up", "Move down", "Remove from up next", "Song info"};
       Ui::actionSheet(t->title, items, 5, [](void *ud, int k) { static_cast<MusicApp *>(ud)->queueRowMenu(k); }, this);
@@ -1132,6 +1144,7 @@ private:
 
   // ---------------------------------------------------------------- groups
   void buildGroups() {
+    if (!grpFirst_ || !grpCount_) return;
     Group g = top().list == List::Artist ? Group::Artist : (top().list == List::Folder ? Group::Folder : Group::Album);
     nGrp_ = MusicLib::groups(g, grpFirst_, grpCount_, kMaxIds);
     if (!nGrp_) {
@@ -1143,6 +1156,7 @@ private:
   }
 
   void fillGroups() {
+    if (!grpFirst_ || !grpCount_) return;
     if (moreBtn_) {
       lv_obj_del(moreBtn_);
       moreBtn_ = nullptr;
@@ -1151,6 +1165,7 @@ private:
     int end = grpShown_ + kBatch < nGrp_ ? grpShown_ + kBatch : nGrp_;
     for (int i = grpShown_; i < end; ++i) {
       const MusicLib::Track *t = MusicLib::track(grpFirst_[i]);
+      if (!t) continue;
       char name[64], sub[80];
       if (l == List::Folder) MusicLib::folderOf(*t, name, sizeof(name));
       else strlcpy(name, l == List::Artist ? MusicLib::artistOf(*t) : MusicLib::albumOf(*t), sizeof(name));
@@ -1169,14 +1184,15 @@ private:
     if (grpShown_ < nGrp_) {
       char t[40];
       snprintf(t, sizeof(t), "Show more (%d)", nGrp_ - grpShown_);
-      moreBtn_ = Ui::button(body_, t, false, [](void *ud) { static_cast<MusicApp *>(ud)->fillGroups(); }, this);
+      moreBtn_ = Ui::button(body_, t, false, [](void *ud) { lv_async_call(asyncFillGroups, ud); }, this);
       lv_obj_set_width(moreBtn_, lv_pct(100));
     }
   }
 
   void openGroup(int i) {
-    if (i < 0 || i >= nGrp_) return;
+    if (!grpFirst_ || i < 0 || i >= nGrp_) return;
     const MusicLib::Track *t = MusicLib::track(grpFirst_[i]);
+    if (!t) return;
     List l = top().list;
     char name[64];
     if (l == List::Folder) MusicLib::folderOf(*t, name, sizeof(name));
@@ -1241,6 +1257,7 @@ private:
 
   // ---------------------------------------------------------------- queue
   void buildQueue() {
+    if (!ids_) return;
     const oslogic::PlayQueue &q = MusicPlayer::queue();
     if (q.count() == 0) {
       Ui::emptyState(body_, IconId::Tasks, "Nothing queued. Play a song or an album, or add songs with \"Add to up "
@@ -1643,6 +1660,7 @@ private:
     if (!recList_ || !recs_) return;
     lv_obj_clean(recList_);
     nRecs_ = Storage::listDir(recDir(), recs_, kMaxRecs);
+    if (nRecs_ < 0) nRecs_ = 0;
     int shown = 0;
     for (int i = nRecs_ - 1; i >= 0; --i) { // newest names last -> show newest first
       const DirEntry &e = recs_[i];
@@ -1650,7 +1668,11 @@ private:
       char p[200], sub[48];
       Storage::joinPath(p, sizeof(p), recDir(), e.name);
       AudioService::WavInfo wi;
-      uint32_t ms = AudioService::probeWav(p, wi) && wi.rate ? (uint32_t)((uint64_t)wi.dataBytes * 1000 / (wi.rate * wi.channels * (wi.bits / 8))) : 0;
+      uint32_t ms = 0;
+      if (AudioService::probeWav(p, wi)) {
+        uint32_t bps = wi.rate * wi.channels * (wi.bits / 8);
+        if (bps) ms = (uint32_t)((uint64_t)wi.dataBytes * 1000 / bps);
+      }
       char d[12];
       MusicLib::fmtDuration(ms, d, sizeof(d));
       snprintf(sub, sizeof(sub), "%s  \xE2\x80\xA2  %lu KB", d, (unsigned long)((e.size + 1023) / 1024));
@@ -1682,6 +1704,7 @@ private:
   }
 
   void recMenu(int i) {
+    if (!recs_ || i < 0 || i >= nRecs_) return;
     menuIdx_ = i;
     static const char *const items[] = {"Play", "Delete"};
     Ui::actionSheet(recs_[i].name, items, 2,
@@ -1694,6 +1717,7 @@ private:
                       Ui::confirm("Delete recording", "Delete this recording permanently?", "Delete",
                                   [](void *u) {
                                     auto *s = static_cast<MusicApp *>(u);
+                                    if (!s->recs_ || s->menuIdx_ < 0 || s->menuIdx_ >= s->nRecs_) return;
                                     char p[200];
                                     Storage::joinPath(p, sizeof(p), recDir(), s->recs_[s->menuIdx_].name);
                                     if (AudioService::mainActive() && !MusicPlayer::active()) AudioService::stop();

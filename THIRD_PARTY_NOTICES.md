@@ -26,10 +26,10 @@ CONDITIONS OF ANY KIND.
 
 ## Libraries stored in this repository
 
-- `camera_node/lib/esp_new_jpeg`: Espressif's esp_new_jpeg 1.0.2 (prebuilt
+- `lib/esp_new_jpeg`: Espressif's esp_new_jpeg 1.0.2 (prebuilt
   ESP32-S3 archive and headers, unchanged), from the ESP Component Registry.
   Copyright (c) 2024 Espressif Systems (Shanghai) Co., Ltd., under the
-  ESPRESSIF MIT License in `camera_node/lib/esp_new_jpeg/LICENSE`, which
+  ESPRESSIF MIT License in `lib/esp_new_jpeg/LICENSE`, which
   permits use on Espressif products.
 
 ## Libraries downloaded at build time

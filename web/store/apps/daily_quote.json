@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "id": "daily_quote",
+  "name": "Daily Advice",
+  "version": "1.0.0",
+  "type": "webwidget",
+  "title": "Advice of the Moment",
+  "endpoint": "https://api.adviceslip.com/advice",
+  "field": "slip.advice"
+}

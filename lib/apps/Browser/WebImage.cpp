@@ -35,7 +35,7 @@ struct Job {
 namespace {
 constexpr size_t kJpegPool = 6144;       // TJpgDec work area (JD_FASTDECODE 1 needs up to about 4.4 KB)
 constexpr uint32_t kMaxJpegPixels = 40u * 1000u * 1000u;
-constexpr uint32_t kTaskStack = 8192;
+constexpr uint32_t kTaskStack = 16384;
 constexpr size_t kProgressiveMemory = 3u * 1024u * 1024u; // working memory for a progressive JPEG
 
 void *psCalloc(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
@@ -290,7 +290,7 @@ void task(void *arg) {
   if (!ok && !j->err) j->err = "Picture stopped";
   j->st.store(static_cast<uint8_t>(ok ? State::Done : State::Failed), std::memory_order_release);
   drop(j);
-  vTaskDelete(nullptr);
+  vTaskDeleteWithCaps(nullptr);
 }
 } // namespace
 
@@ -325,8 +325,10 @@ Job *start(uint8_t *data, size_t len, int maxW, int maxH, lv_color_t background,
   j->bgR = (uint8_t)(c >> 16);
   j->bgG = (uint8_t)(c >> 8);
   j->bgB = (uint8_t)c;
-  // low priority on core 0 (Wi-Fi and the net task outrank it); the UI runs on core 1
-  if (xTaskCreatePinnedToCore(task, "webimg", kTaskStack, j, 1, nullptr, 0) != pdPASS) {
+  // low priority on core 0 (Wi-Fi and the net task outrank it); stack in PSRAM so
+  // internal RAM stays free for Wi-Fi and TLS (WebImage never writes internal flash)
+  if (xTaskCreatePinnedToCoreWithCaps(task, "webimg", kTaskStack, j, 1, nullptr, 0,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     destroy(j);
     if (why) *why = kNoMem;
     return nullptr;

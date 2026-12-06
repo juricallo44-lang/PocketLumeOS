@@ -24,6 +24,10 @@ lv_obj_t *s_ov = nullptr;
 lv_obj_t *s_panel = nullptr;
 lv_obj_t *s_toggles[4] = {nullptr};
 lv_obj_t *s_notifList = nullptr;
+lv_obj_t *s_mediaTitle = nullptr;
+lv_obj_t *s_mediaSub = nullptr;
+lv_obj_t *s_mediaPlay = nullptr;
+ControlCenter::MediaHooks s_media = {};
 uint32_t s_notifVersion = 0;
 lv_timer_t *s_saveTimer = nullptr;
 lv_timer_t *s_pollTimer = nullptr;
@@ -185,6 +189,23 @@ void buildNotifs() {
   }
 }
 
+void updateMediaCard() {
+  if (!s_mediaTitle || !s_mediaSub || !s_mediaPlay) return;
+  bool has = s_media.hasTrack && s_media.hasTrack();
+  bool playing = s_media.playing && s_media.playing();
+  if (has) {
+    char t[64] = "", a[64] = "";
+    if (s_media.title) s_media.title(t, sizeof(t));
+    if (s_media.artist) s_media.artist(a, sizeof(a));
+    lv_label_set_text(s_mediaTitle, t[0] ? t : "Music");
+    lv_label_set_text(s_mediaSub, a[0] ? a : "Now playing");
+  } else {
+    lv_label_set_text(s_mediaTitle, "Music");
+    lv_label_set_text(s_mediaSub, "Tap to open Music");
+  }
+  Ui::setButtonText(s_mediaPlay, playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+}
+
 void slide(lv_coord_t from, lv_coord_t to, bool closing) {
   lv_anim_t a;
   lv_anim_init(&a);
@@ -199,6 +220,9 @@ void slide(lv_coord_t from, lv_coord_t to, bool closing) {
       s_ov = nullptr;
       s_panel = nullptr;
       s_notifList = nullptr;
+      s_mediaTitle = nullptr;
+      s_mediaSub = nullptr;
+      s_mediaPlay = nullptr;
       for (auto &t : s_toggles) t = nullptr;
     });
   lv_anim_start(&a);
@@ -206,6 +230,8 @@ void slide(lv_coord_t from, lv_coord_t to, bool closing) {
 } // namespace
 
 namespace ControlCenter {
+
+void setMediaHooks(const MediaHooks &hooks) { s_media = hooks; }
 
 void open() {
   if (s_ov || Shell::locked()) return;
@@ -227,8 +253,8 @@ void open() {
   lv_obj_add_style(s_panel, Theme::sheet(), 0);
   lv_obj_set_style_radius(s_panel, 24, 0);
   lv_obj_set_style_pad_top(s_panel, 30, 0);
-  lv_obj_set_size(s_panel, 320, 408);
-  lv_obj_set_y(s_panel, -408);
+  lv_obj_set_size(s_panel, 320, 448);
+  lv_obj_set_y(s_panel, -448);
   lv_obj_set_flex_flow(s_panel, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(s_panel, 8, 0);
   lv_obj_clear_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
@@ -261,6 +287,61 @@ void open() {
                                },
                                nullptr);
   lv_obj_set_style_pad_all(vo, 8, 0);
+
+  // Compact music controls card
+  lv_obj_t *mc = Ui::card(s_panel);
+  lv_obj_set_style_pad_hor(mc, 10, 0);
+  lv_obj_set_style_pad_ver(mc, 6, 0);
+  lv_obj_set_flex_flow(mc, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(mc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(mc, 6, 0);
+  lv_obj_t *mInfo = Ui::plain(mc);
+  lv_obj_set_width(mInfo, 10);
+  lv_obj_set_flex_grow(mInfo, 1);
+  lv_obj_set_height(mInfo, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(mInfo, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(mInfo, 1, 0);
+  lv_obj_add_flag(mInfo, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(
+      mInfo,
+      [](lv_event_t *) {
+        ControlCenter::close();
+        AppManager::launch(AppId::Music);
+      },
+      LV_EVENT_CLICKED, nullptr);
+  s_mediaTitle = Ui::label(mInfo, "Music", Theme::text());
+  lv_label_set_long_mode(s_mediaTitle, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(s_mediaTitle, lv_pct(100));
+  s_mediaSub = Ui::label(mInfo, "Tap to open Music", Theme::small());
+  lv_label_set_long_mode(s_mediaSub, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(s_mediaSub, lv_pct(100));
+  Ui::iconButton(
+      mc, LV_SYMBOL_PREV,
+      [](void *) {
+        if (s_media.prev) s_media.prev();
+        updateMediaCard();
+      },
+      nullptr, 34);
+  s_mediaPlay = Ui::iconButton(
+      mc, LV_SYMBOL_PLAY,
+      [](void *) {
+        if (s_media.togglePlay) s_media.togglePlay();
+        else {
+          ControlCenter::close();
+          AppManager::launch(AppId::Music);
+        }
+        updateMediaCard();
+      },
+      nullptr, 38);
+  Ui::styleAsAccent(s_mediaPlay, true);
+  Ui::iconButton(
+      mc, LV_SYMBOL_NEXT,
+      [](void *) {
+        if (s_media.next) s_media.next();
+        updateMediaCard();
+      },
+      nullptr, 34);
+  updateMediaCard();
 
   lv_obj_t *q = Ui::row(s_panel, 0);
   lv_obj_set_flex_align(q, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -310,9 +391,10 @@ void open() {
   s_pollTimer = lv_timer_create(
       [](lv_timer_t *) {
         if (s_notifList && s_notifVersion != NotificationCenter::version()) buildNotifs();
+        updateMediaCard();
       },
       500, nullptr);
-  slide(-408, -20, false);
+  slide(-448, -20, false);
 }
 
 void close() {
@@ -321,7 +403,7 @@ void close() {
     lv_timer_del(s_pollTimer);
     s_pollTimer = nullptr;
   }
-  slide(lv_obj_get_y(s_panel), -408, true);
+  slide(lv_obj_get_y(s_panel), -448, true);
 }
 
 bool isOpen() { return s_ov != nullptr; }

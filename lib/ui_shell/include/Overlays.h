@@ -12,6 +12,8 @@ void showIncomingCall(const uint8_t mac[6], const char *nick);
 void showIncomingSip(const char *name, const char *address); // Accept/Decline go to SipService
 void hideCall();                 // intercom caller hung up / ring timed out
 void hideSipCall();              // SIP caller cancelled / answered elsewhere / timed out
+void setLiveCallPill(bool visible, const char *name, uint32_t connectedMs, bool sip);
 bool active();
 void setOnCallAccepted(void (*cb)(bool sip));
+void setOnPillTapped(void (*cb)(bool sip));
 } // namespace Overlays

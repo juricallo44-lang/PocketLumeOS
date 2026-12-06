@@ -140,12 +140,19 @@ void feed() {
   Daemon::setUiHeartbeat();
 }
 
+void updateCallIsland();
+void sipPeerLabel(const char *uri, const char *peerName, char *out, size_t cap);
+
 // ---------------------------------------------------------------- chrome hooks for AppManager
-void showHome(bool visible) { Launcher::setVisible(visible); }
+void showHome(bool visible) {
+  Launcher::setVisible(visible);
+  updateCallIsland();
+}
 
 void setChrome(bool visible) {
   StatusBar::setVisible(visible);
   HomeBar::setVisible(visible && !s_callBypass, visible && !s_callBypass);
+  updateCallIsland();
 }
 
 void onUnlocked() {
@@ -153,6 +160,7 @@ void onUnlocked() {
   Daemon::setLocked(false);
   AppManager::resumeCurrent();
   Launcher::refresh();
+  updateCallIsland();
 }
 
 void onCallAccepted(bool sip) {
@@ -163,6 +171,13 @@ void onCallAccepted(bool sip) {
     HomeBar::setVisible(false, false);
   }
   AppManager::launch(AppId::Phone, makeIntent(sip ? "sip_call" : "call"));
+  updateCallIsland();
+}
+
+void onPillTapped(bool sip) {
+  if (s_locked) return;
+  AppManager::launch(AppId::Phone, makeIntent(sip ? "sip_call" : "call"));
+  updateCallIsland();
 }
 
 void endCallBypass() {
@@ -223,6 +238,42 @@ void notifyMissedCall(const uint8_t *mac) {
   e.type = CallType::Missed;
   e.ts = TimeService::now();
   CallLog::add(e);
+}
+
+void notifySipMessage(const SipService::TextMsg *m) {
+  if (!m || m->outgoing) return;
+  bool viewing = !s_locked && AppManager::currentId() == AppId::Messages && !Display::screenOff();
+  if (viewing) return;
+  char title[48];
+  strlcpy(title, m->peerName[0] ? m->peerName : "Linphone", sizeof(title));
+  NotificationCenter::post("Messages", title, m->text);
+  AudioService::playSequence(SoundId::Notification);
+  LedService::notifyBlink(40, 220, 120, 2);
+  char t[272];
+  snprintf(t, sizeof(t), "%.48s (Linphone): %.200s", title, m->text);
+  if (!s_locked) Toast::info(t);
+}
+
+void updateCallIsland() {
+  if (Overlays::active() || s_locked || AppManager::currentId() == AppId::Phone) {
+    Overlays::setLiveCallPill(false, nullptr, 0, false);
+    return;
+  }
+  SipService::CallInfo ci;
+  if (SipService::callInfo(ci) &&
+      (ci.state == SipService::CallState::Calling || ci.state == SipService::CallState::Ringing ||
+       ci.state == SipService::CallState::Active)) {
+    char name[48];
+    sipPeerLabel(ci.peerUri, ci.peerName, name, sizeof(name));
+    Overlays::setLiveCallPill(true, name, ci.connectedMs, true);
+    return;
+  }
+  if (ChatService::callState() == ChatService::CallState::Active ||
+      ChatService::callState() == ChatService::CallState::RingingOut) {
+    Overlays::setLiveCallPill(true, "Intercom", 0, false);
+    return;
+  }
+  Overlays::setLiveCallPill(false, nullptr, 0, false);
 }
 
 // ---------------------------------------------------------------- internet (SIP) calls
@@ -368,14 +419,19 @@ void handle(UiEvent &ev) {
   case EventType::SipCallState:
     sipAwake(ev.i0 != (int32_t)SipService::CallState::Idle);
     StatusBar::refresh();
+    updateCallIsland();
     break;
   case EventType::SipCallEnded:
     sipEnded(static_cast<const SipService::CallEnd *>(ev.payload));
+    updateCallIsland();
     if (s_callBypass) {
       AppManager::dispatch(ev); // let Phone close its call view first
       endCallBypass();
       return;
     }
+    break;
+  case EventType::SipMessage:
+    notifySipMessage(static_cast<const SipService::TextMsg *>(ev.payload));
     break;
   case EventType::ChatMessage: notifyChat(static_cast<const ChatMessage *>(ev.payload)); break;
   case EventType::MailReceived: notifyMail((uint32_t)ev.i0); break;
@@ -434,6 +490,7 @@ void buildShell(const Shell::Config &cfg) {
   LockScreen::begin(onUnlocked);
   Toast::begin();
   Overlays::setOnCallAccepted(onCallAccepted);
+  Overlays::setOnPillTapped(onPillTapped);
 #ifdef STRESS_TEST
   // debug build: no onboarding or lock screen, straight into the leak check
   s_locked = false;

@@ -6,6 +6,7 @@
 
 #include "AppKit.h"
 #include "AudioService.h"
+#include "ControlCenter.h"
 #include "MusicLibrary.h"
 #include "Settings.h"
 
@@ -143,6 +144,21 @@ void begin() {
   s_shuffle = Settings::getInt("music", "shuf", 0) != 0;
   s_fade = Settings::getInt("music", "fade", 1) != 0;
   s_timer = lv_timer_create(tick, 300, nullptr);
+  ControlCenter::MediaHooks mh;
+  mh.hasTrack = []() { return current() >= 0; };
+  mh.playing = []() { return playing(); };
+  mh.title = [](char *out, size_t cap) {
+    const MusicLib::Track *t = MusicLib::track(current());
+    strlcpy(out, t ? t->title : "", cap);
+  };
+  mh.artist = [](char *out, size_t cap) {
+    const MusicLib::Track *t = MusicLib::track(current());
+    strlcpy(out, t ? MusicLib::artistOf(*t) : "", cap);
+  };
+  mh.prev = []() { prev(); };
+  mh.togglePlay = []() { togglePlay(); };
+  mh.next = []() { next(); };
+  ControlCenter::setMediaHooks(mh);
 }
 
 void playIds(const uint16_t *ids, int n, int start, bool shuffle) {

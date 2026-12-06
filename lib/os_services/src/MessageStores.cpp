@@ -178,6 +178,7 @@ void begin() {
   }
   if (s_seq == 0) s_seq = esp_random() & 0xFFFF;
   sortThreads();
+  SipChatStore::begin();
   publishUnread();
 }
 
@@ -317,6 +318,253 @@ uint32_t nextSeq() {
 }
 
 } // namespace ChatStore
+
+// ============================================================================ SIP (Linphone) chat
+namespace {
+constexpr const char *kSipMsgIndex = FS_ROOT "/messages/sip_index.json";
+SipChatThread *s_sipThreads = nullptr;
+int s_sipThreadCount = 0;
+uint32_t s_sipSeq = 0;
+
+uint32_t sipHash(const char *uri) {
+  uint32_t h = 2166136261u;
+  if (uri) {
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(uri); *p; ++p) {
+      unsigned char c = *p;
+      if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+      h ^= c;
+      h *= 16777619u;
+    }
+  }
+  return h;
+}
+
+void sipLogPath(const char *uri, char *out, size_t cap) {
+  snprintf(out, cap, "%s/sip_%08lx.log", kMsgDir, (unsigned long)sipHash(uri));
+}
+
+int findSipThread(const char *uri) {
+  for (int i = 0; i < s_sipThreadCount; ++i)
+    if (!strcasecmp(s_sipThreads[i].peerUri, uri)) return i;
+  return -1;
+}
+
+void sortSipThreads() {
+  for (int i = 1; i < s_sipThreadCount; ++i) {
+    SipChatThread k = s_sipThreads[i];
+    int j = i - 1;
+    while (j >= 0 && s_sipThreads[j].ts < k.ts) {
+      s_sipThreads[j + 1] = s_sipThreads[j];
+      --j;
+    }
+    s_sipThreads[j + 1] = k;
+  }
+}
+
+void saveSipThreads() {
+  JsonDocument doc(Json::psram());
+  doc["seq"] = s_sipSeq;
+  JsonArray arr = doc["threads"].to<JsonArray>();
+  for (int i = 0; i < s_sipThreadCount; ++i) {
+    JsonObject o = arr.add<JsonObject>();
+    o["uri"] = s_sipThreads[i].peerUri;
+    o["name"] = s_sipThreads[i].peerName;
+    o["last"] = s_sipThreads[i].last;
+    o["ts"] = (int64_t)s_sipThreads[i].ts;
+    o["unread"] = s_sipThreads[i].unread;
+  }
+  Storage::saveJson(kSipMsgIndex, doc);
+}
+
+void publishAllUnread() {
+  uint32_t n = ChatStore::totalUnread() + SipChatStore::totalUnread();
+  if (n > 999) n = 999;
+  SystemState::update([n](SystemStateData &d) { d.unreadMsgs = (uint16_t)n; });
+}
+} // namespace
+
+namespace SipChatStore {
+
+void begin() {
+  FsLock l;
+  if (!s_sipThreads) s_sipThreads = psramArray<SipChatThread>(kMaxThreads);
+  if (!s_sipThreads) return;
+  Storage::mkdirs(kMsgDir);
+  s_sipThreadCount = 0;
+  JsonDocument doc(Json::psram());
+  if (Storage::loadJson(kSipMsgIndex, doc)) {
+    s_sipSeq = doc["seq"] | 0u;
+    for (JsonObjectConst o : doc["threads"].as<JsonArrayConst>()) {
+      if (s_sipThreadCount >= kMaxThreads) break;
+      SipChatThread &t = s_sipThreads[s_sipThreadCount++];
+      memset(&t, 0, sizeof(t));
+      strlcpy(t.peerUri, o["uri"] | "", sizeof(t.peerUri));
+      strlcpy(t.peerName, o["name"] | "", sizeof(t.peerName));
+      strlcpy(t.last, o["last"] | "", sizeof(t.last));
+      t.ts = (time_t)(o["ts"] | (int64_t)0);
+      t.unread = o["unread"] | 0;
+    }
+  }
+  if (s_sipSeq == 0) s_sipSeq = (esp_random() & 0xFFFF) + 1;
+  sortSipThreads();
+}
+
+int threadCount() {
+  FsLock l;
+  return s_sipThreadCount;
+}
+
+bool thread(int idx, SipChatThread &out) {
+  FsLock l;
+  if (idx < 0 || idx >= s_sipThreadCount) return false;
+  out = s_sipThreads[idx];
+  return true;
+}
+
+int load(const char *peerUri, SipChatMsg *out, int max) {
+  if (!peerUri || !peerUri[0] || !out || max <= 0) return 0;
+  char path[64];
+  sipLogPath(peerUri, path, sizeof(path));
+  FsLock l;
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  int count = 0;
+  int head = 0;
+  char line[640];
+  while (fgets(line, sizeof(line), f)) {
+    size_t n = strlen(line);
+    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    if (line[0] == 'S' && line[1] == '\t') {
+      uint32_t seq = 0;
+      unsigned st = 0;
+      if (sscanf(line + 2, "%lu\t%u", (unsigned long *)&seq, &st) == 2) {
+        for (int i = 0; i < count; ++i) {
+          SipChatMsg &x = out[(head + i) % max];
+          if (x.seq == seq) x.state = (uint8_t)st;
+        }
+      }
+      continue;
+    }
+    if (line[0] != 'M' || line[1] != '\t') continue;
+    char *p = line + 2;
+    char *flds[5] = {};
+    int nf = 0;
+    while (nf < 5 && p) {
+      flds[nf++] = p;
+      if (nf < 5) {
+        char *tab = strchr(p, '\t');
+        if (!tab) break;
+        *tab = 0;
+        p = tab + 1;
+      }
+    }
+    if (nf < 5) continue;
+    SipChatMsg m = {};
+    strlcpy(m.peerUri, peerUri, sizeof(m.peerUri));
+    m.seq = (uint32_t)strtoul(flds[0], nullptr, 10);
+    m.ts = (uint32_t)strtoul(flds[1], nullptr, 10);
+    m.outgoing = flds[2][0] == '1';
+    m.state = (uint8_t)atoi(flds[3]);
+    strlcpy(m.text, flds[4], sizeof(m.text));
+    if (count < max) {
+      out[(head + count) % max] = m;
+      ++count;
+    } else {
+      out[head] = m;
+      head = (head + 1) % max;
+    }
+  }
+  fclose(f);
+  if (head != 0 && count > 0) {
+    SipChatMsg *tmp = psramArray<SipChatMsg>(count);
+    if (tmp) {
+      for (int i = 0; i < count; ++i) tmp[i] = out[(head + i) % max];
+      memcpy(out, tmp, sizeof(SipChatMsg) * (size_t)count);
+      heap_caps_free(tmp);
+    }
+  }
+  return count;
+}
+
+void append(const SipChatMsg &m) {
+  if (!m.peerUri[0]) return;
+  FsLock l;
+  if (!s_sipThreads) return;
+  char clean[512];
+  strlcpy(clean, m.text, sizeof(clean));
+  for (char *p = clean; *p; ++p)
+    if (*p == '\t' || *p == '\r' || *p == '\n') *p = ' ';
+  char path[64];
+  sipLogPath(m.peerUri, path, sizeof(path));
+  char line[600];
+  snprintf(line, sizeof(line), "M\t%lu\t%lu\t%d\t%u\t%s", (unsigned long)m.seq, (unsigned long)m.ts,
+           m.outgoing ? 1 : 0, (unsigned)m.state, clean);
+  Storage::appendLine(path, line);
+
+  int i = findSipThread(m.peerUri);
+  if (i < 0) {
+    if (s_sipThreadCount >= kMaxThreads) i = kMaxThreads - 1;
+    else i = s_sipThreadCount++;
+    memset(&s_sipThreads[i], 0, sizeof(SipChatThread));
+    strlcpy(s_sipThreads[i].peerUri, m.peerUri, sizeof(s_sipThreads[i].peerUri));
+  }
+  if (m.peerName[0]) strlcpy(s_sipThreads[i].peerName, m.peerName, sizeof(s_sipThreads[i].peerName));
+  strlcpy(s_sipThreads[i].last, clean, sizeof(s_sipThreads[i].last));
+  s_sipThreads[i].ts = (time_t)m.ts;
+  if (!m.outgoing && s_sipThreads[i].unread < 999) ++s_sipThreads[i].unread;
+  sortSipThreads();
+  saveSipThreads();
+  publishAllUnread();
+}
+
+void setState(const char *peerUri, uint32_t seq, uint8_t state) {
+  if (!peerUri || !peerUri[0]) return;
+  char path[64];
+  sipLogPath(peerUri, path, sizeof(path));
+  char line[40];
+  snprintf(line, sizeof(line), "S\t%lu\t%u", (unsigned long)seq, (unsigned)state);
+  Storage::appendLine(path, line);
+}
+
+void markRead(const char *peerUri) {
+  if (!peerUri || !peerUri[0]) return;
+  FsLock l;
+  int i = findSipThread(peerUri);
+  if (i < 0 || s_sipThreads[i].unread == 0) return;
+  s_sipThreads[i].unread = 0;
+  saveSipThreads();
+  publishAllUnread();
+}
+
+void removeThread(const char *peerUri) {
+  if (!peerUri || !peerUri[0]) return;
+  FsLock l;
+  char path[64];
+  sipLogPath(peerUri, path, sizeof(path));
+  Storage::remove(path);
+  int i = findSipThread(peerUri);
+  if (i < 0) return;
+  for (int j = i; j < s_sipThreadCount - 1; ++j) s_sipThreads[j] = s_sipThreads[j + 1];
+  --s_sipThreadCount;
+  saveSipThreads();
+  publishAllUnread();
+}
+
+uint16_t totalUnread() {
+  FsLock l;
+  uint32_t n = 0;
+  for (int i = 0; i < s_sipThreadCount; ++i) n += s_sipThreads[i].unread;
+  return (uint16_t)(n > 999 ? 999 : n);
+}
+
+uint32_t nextSeq() {
+  FsLock l;
+  ++s_sipSeq;
+  if ((s_sipSeq & 0x3F) == 0) saveSipThreads();
+  return s_sipSeq;
+}
+
+} // namespace SipChatStore
 
 namespace {
 void trimLog(const uint8_t mac[6]) {

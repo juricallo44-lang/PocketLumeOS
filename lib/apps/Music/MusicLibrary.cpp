@@ -173,7 +173,9 @@ void walk(const char *dir, int depth) {
   size_t subsLen = 0, subsCap = 0;
   const size_t dl = strlen(dir);
   Path p;
+  int yielded = 0;
   for (;;) {
+    if ((++yielded & 7) == 0) vTaskDelay(1); // feed IDLE0 watchdog on large SD cards
     bool fits = false, isDir = false;
     Storage::lock();
     struct dirent *e = readdir(d);
@@ -223,8 +225,10 @@ void scanTask(void *) {
   for (int r = 0; r < 2; ++r) {
     if (r == 0 && !Storage::sdMounted()) continue;
     walk(kRoots[r], 0);
+    vTaskDelay(1);
   }
-  qsort(s_stage, (size_t)s_stageN, sizeof(Track), cmpTitle);
+  if (s_stageN > 1) qsort(s_stage, (size_t)s_stageN, sizeof(Track), cmpTitle);
+  vTaskDelay(1);
   s_scan.store(kDone);
   vTaskDelete(nullptr);
 }
@@ -363,7 +367,7 @@ void rescan() {
   s_examined.store(0);
   s_scan.store(kRunning);
   ++s_gen;
-  if (xTaskCreatePinnedToCore(scanTask, "musicscan", 12288, nullptr, 1, nullptr, 0) != pdPASS) {
+  if (xTaskCreatePinnedToCore(scanTask, "musicscan", 16384, nullptr, 1, nullptr, 0) != pdPASS) {
     heap_caps_free(s_stage);
     s_stage = nullptr;
     s_scan.store(kIdle);

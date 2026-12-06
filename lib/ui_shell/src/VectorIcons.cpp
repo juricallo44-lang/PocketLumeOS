@@ -77,6 +77,11 @@ ICON(iCamera, R, 5, 14, 38, 26, 7, P, 4, 15, 14, 19, 8, 29, 8, 33, 14, C, 24, 27
 ICON(iGear, C, 24, 24, 6, C, 24, 24, 13, W, 5, L, 24, 5, 24, 11, L, 24, 37, 24, 43, L, 5, 24, 11, 24, L, 37, 24, 43, 24, L,
      11, 11, 15, 15, L, 33, 33, 37, 37, L, 37, 11, 33, 15, L, 15, 33, 11, 37);
 ICON(iInfo, C, 24, 24, 17, L, 24, 23, 24, 34, D, 24, 14, 3);
+// 4-point AI sparkle with a small companion star
+ICON(iAiAssistant, G, 8, 22, 6, 26, 20, 40, 24, 26, 28, 22, 42, 18, 28, 4, 24, 18, 20, G, 8, 37, 8, 39, 13, 44, 15, 39, 17,
+     37, 22, 35, 17, 30, 15, 35, 13);
+// App Store shopping bag with arched handle and download arrow
+ICON(iAppStore, R, 9, 15, 30, 26, 5, A, 24, 15, 7, 180, 360, L, 24, 21, 24, 33, P, 3, 19, 28, 24, 34, 29, 28);
 ICON(iLock, R, 11, 21, 26, 20, 5, A, 24, 21, 9, 180, 360, D, 24, 30, 3);
 ICON(iMic, R, 18, 5, 12, 23, 6, A, 24, 21, 12, 0, 180, L, 24, 33, 24, 40, L, 17, 40, 31, 40);
 ICON(iStar, Q, 10, 24, 5, 29, 17, 42, 18, 32, 27, 35, 41, 24, 34, 13, 41, 16, 27, 6, 18, 19, 17);
@@ -105,7 +110,7 @@ const int16_t *const kPrograms[(int)IconId::Count] = {
     iPhone, iMessages, iSun, iNews, iClock, iCalc, iNotes, iFiles, iCalendar, iContacts, iMail, iBrowser,
     iMaps, iTasks, iBell, iJournal, iCart, iTarget, iWater, iBreathe, iWallet, iBooks, iCompass, iBookmark,
     iConvert, iReceipt, iPercent, iKey, iMorse, iBinary, iColors, iFlash, iDice, iCoin, iShuffle, iMultiply,
-    iTrain, iBolt, i2048, iMusic, iPhotos, iCamera, iGear, iInfo,
+    iTrain, iBolt, i2048, iMusic, iPhotos, iCamera, iGear, iInfo, iAiAssistant, iAppStore,
     iLock, iMic, iStar, iPin, iSearch, iPerson, iSpeaker, iWifi, wClearDay, iMoon,
     wClearDay, wClearNight, wPartlyDay, wPartlyNight, wCloudy, wFog, wDrizzle, wRain, wSnow, wShowers, wThunder,
 };

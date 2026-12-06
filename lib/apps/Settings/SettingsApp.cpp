@@ -1,6 +1,7 @@
 #include "SettingsApp.h"
 
 #include <ctype.h>
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <new>
 #include <stdio.h>
@@ -28,8 +29,9 @@
 #include "os_logic/timeutil.h"
 
 namespace {
-enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Camera, Storage, Reset };
+enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Camera, Storage, SdBrowser, Reset };
 constexpr int kScanMax = 20;
+constexpr int kSdBrowseMax = 128;
 const uint16_t kAutolock[] = {30, 60, 120, 300, 0};
 constexpr int kAutolockCount = 5;
 
@@ -44,6 +46,7 @@ const char *pageTitle(Page p) {
   case Page::Profile: return "Profile";
   case Page::Camera: return "Camera";
   case Page::Storage: return "Storage";
+  case Page::SdBrowser: return "SD card";
   case Page::Reset: return "Reset";
   default: return "Settings";
   }
@@ -84,6 +87,9 @@ lv_obj_t *signalBars(lv_obj_t *parent, int8_t rssi) {
 
 class SettingsApp : public AppBase {
 public:
+  ~SettingsApp() override {
+    if (sdEntries_) heap_caps_free(sdEntries_);
+  }
   AppId id() const override { return AppId::Settings; }
   const char *title() const override { return "Settings"; }
 
@@ -127,6 +133,17 @@ public:
 
   bool onBack() override {
     if (page_ == Page::Main) return false;
+    if (page_ == Page::SdBrowser) {
+      if (strcmp(sdPath_, SD_ROOT) != 0) {
+        char *slash = strrchr(sdPath_, '/');
+        if (!slash || (size_t)(slash - sdPath_) < strlen(SD_ROOT)) strlcpy(sdPath_, SD_ROOT, sizeof(sdPath_));
+        else *slash = 0;
+        go(Page::SdBrowser);
+        return true;
+      }
+      go(Page::Storage);
+      return true;
+    }
     go(Page::Main);
     return true;
   }
@@ -204,6 +221,7 @@ private:
     case Page::Profile: buildProfile(); break;
     case Page::Camera: buildCamera(); break;
     case Page::Storage: buildStorage(); break;
+    case Page::SdBrowser: buildSdBrowser(); break;
     case Page::Reset: buildReset(); break;
     default: buildMain(); break;
     }
@@ -1055,10 +1073,33 @@ private:
 
   void buildStorage() {
     usageCard("Internal (LittleFS)", FS_ROOT);
-    if (Storage::sdMounted())
+    if (Storage::sdMounted()) {
       usageCard("SD card", SD_ROOT);
-    else
-      Ui::labelWrap(body_, "No SD card. Insert a FAT32 card for music, photos and books.", Theme::small());
+      Ui::RowOpts br;
+      br.symbol = LV_SYMBOL_SD_CARD;
+      br.subtitle = "Explore folders and files on /sd";
+      br.chevron = true;
+      Ui::listRow(
+          body_, "Browse SD card", br,
+          [](void *ud) {
+            auto *self = static_cast<SettingsApp *>(ud);
+            strlcpy(self->sdPath_, SD_ROOT, sizeof(self->sdPath_));
+            self->go(Page::SdBrowser);
+          },
+          this);
+    } else {
+      Ui::labelWrap(body_, "No SD card mounted. Insert a FAT32 card and tap Remount SD below.", Theme::small());
+    }
+    lv_obj_t *rm = Ui::button(
+        body_, LV_SYMBOL_REFRESH " Remount SD card", false,
+        [](void *ud) {
+          auto *self = static_cast<SettingsApp *>(ud);
+          if (Storage::remountSd()) Toast::success("SD card mounted");
+          else Toast::warning("No SD card detected");
+          self->go(Page::Storage);
+        },
+        this);
+    lv_obj_set_width(rm, lv_pct(100));
     char cache[24];
     fmtBytes(Storage::dirSize(FS_ROOT "/cache"), cache, sizeof(cache));
     lv_obj_t *c = Ui::card(body_);
@@ -1080,6 +1121,165 @@ private:
                              },
                              this);
     lv_obj_set_width(b, lv_pct(100));
+  }
+
+  void buildSdBrowser() {
+    if (!Storage::sdMounted()) {
+      Ui::emptyState(body_, IconId::Files, "No SD card mounted.");
+      lv_obj_t *rb = Ui::button(
+          body_, LV_SYMBOL_REFRESH " Remount SD card", true,
+          [](void *ud) {
+            auto *self = static_cast<SettingsApp *>(ud);
+            if (Storage::remountSd()) Toast::success("SD card mounted");
+            else Toast::warning("No SD card detected");
+            self->go(Page::SdBrowser);
+          },
+          this);
+      lv_obj_set_width(rb, lv_pct(100));
+      return;
+    }
+    if (!sdEntries_) {
+      sdEntries_ = static_cast<DirEntry *>(heap_caps_calloc(kSdBrowseMax, sizeof(DirEntry), MALLOC_CAP_SPIRAM));
+    }
+    if (!sdEntries_) {
+      Ui::emptyState(body_, IconId::Files, "Out of memory.");
+      return;
+    }
+    if (!sdPath_[0] || !Storage::isDir(sdPath_)) strlcpy(sdPath_, SD_ROOT, sizeof(sdPath_));
+
+    lv_obj_t *hdr = Ui::row(body_, 6);
+    lv_obj_set_width(hdr, lv_pct(100));
+    lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *pl = Ui::label(hdr, sdPath_, Theme::small());
+    lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(pl, 1);
+    lv_obj_set_width(pl, 10);
+    Ui::iconButton(
+        hdr, LV_SYMBOL_REFRESH,
+        [](void *ud) {
+          auto *self = static_cast<SettingsApp *>(ud);
+          self->go(Page::SdBrowser);
+        },
+        this, 36);
+
+    if (strcmp(sdPath_, SD_ROOT) != 0) {
+      Ui::RowOpts up;
+      up.symbol = LV_SYMBOL_LEFT;
+      up.subtitle = "Parent folder";
+      Ui::listRow(
+          body_, "..", up,
+          [](void *ud) {
+            auto *self = static_cast<SettingsApp *>(ud);
+            char *slash = strrchr(self->sdPath_, '/');
+            if (!slash || (size_t)(slash - self->sdPath_) < strlen(SD_ROOT))
+              strlcpy(self->sdPath_, SD_ROOT, sizeof(self->sdPath_));
+            else *slash = 0;
+            self->go(Page::SdBrowser);
+          },
+          this);
+    }
+
+    sdCount_ = Storage::listDir(sdPath_, sdEntries_, kSdBrowseMax);
+    if (sdCount_ < 0) sdCount_ = 0;
+    if (sdCount_ == 0) {
+      Ui::emptyState(body_, IconId::Files, "This folder is empty.");
+      return;
+    }
+    for (int i = 0; i < sdCount_; ++i) {
+      const DirEntry &e = sdEntries_[i];
+      char sub[40];
+      if (e.isDir) strlcpy(sub, "Folder", sizeof(sub));
+      else fmtBytes(e.size, sub, sizeof(sub));
+      Ui::RowOpts o;
+      o.symbol = e.isDir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE;
+      o.subtitle = sub;
+      o.chevron = e.isDir;
+      o.accentIcon = e.isDir;
+      sdCtx_[i] = {this, i};
+      Ui::listRow(
+          body_, e.name, o,
+          [](void *ud) {
+            Ctx *c = static_cast<Ctx *>(ud);
+            c->self->onSdEntryTap(c->idx);
+          },
+          &sdCtx_[i]);
+    }
+    if (sdCount_ == kSdBrowseMax) Ui::label(body_, "Showing first 128 items", Theme::muted());
+  }
+
+  void onSdEntryTap(int idx) {
+    if (!sdEntries_ || idx < 0 || idx >= sdCount_) return;
+    const DirEntry &e = sdEntries_[idx];
+    char full[256];
+    Storage::joinPath(full, sizeof(full), sdPath_, e.name);
+    if (e.isDir) {
+      if (strlen(full) >= sizeof(sdPath_)) {
+        Toast::warning("Folder path too long");
+        return;
+      }
+      strlcpy(sdPath_, full, sizeof(sdPath_));
+      go(Page::SdBrowser);
+      return;
+    }
+    strlcpy(sdSelPath_, full, sizeof(sdSelPath_));
+    lv_obj_t *col = Ui::sheet(e.name, 360);
+    char sz[24];
+    fmtBytes(e.size, sz, sizeof(sz));
+    Kit::kvRow(col, "Path", full);
+    Kit::kvRow(col, "Size", sz);
+
+    bool isText = Storage::hasExt(e.name, "txt") || Storage::hasExt(e.name, "md") ||
+                  Storage::hasExt(e.name, "json") || Storage::hasExt(e.name, "csv") ||
+                  Storage::hasExt(e.name, "log") || Storage::hasExt(e.name, "ini");
+    if (isText) {
+      char preview[256];
+      if (Storage::readText(full, preview, sizeof(preview))) {
+        char clean[256];
+        oslogic::sanitizeText(preview, clean, sizeof(clean));
+        lv_obj_t *pc = Ui::card(col);
+        Ui::labelWrap(pc, clean[0] ? clean : "(Empty file)", Theme::small());
+      }
+    }
+
+    if (Storage::hasExt(e.name, "jpg") || Storage::hasExt(e.name, "jpeg") || Storage::hasExt(e.name, "png")) {
+      lv_obj_t *ob = Ui::button(
+          col, "Open in Photos", true,
+          [](void *ud) {
+            auto *self = static_cast<SettingsApp *>(ud);
+            Ui::closeModal();
+            AppManager::launch(AppId::Photos, makeIntent("open_path", self->sdSelPath_));
+          },
+          this);
+      lv_obj_set_width(ob, lv_pct(100));
+    } else if (Storage::hasExt(e.name, "mp3") || Storage::hasExt(e.name, "wav")) {
+      lv_obj_t *ob = Ui::button(
+          col, "Open in Music", true,
+          [](void *ud) {
+            auto *self = static_cast<SettingsApp *>(ud);
+            Ui::closeModal();
+            AppManager::launch(AppId::Music, makeIntent("open_path", self->sdSelPath_));
+          },
+          this);
+      lv_obj_set_width(ob, lv_pct(100));
+    }
+    lv_obj_t *db = Ui::button(
+        col, LV_SYMBOL_TRASH " Delete file", false,
+        [](void *ud) {
+          auto *self = static_cast<SettingsApp *>(ud);
+          Ui::closeModal();
+          Ui::confirm(
+              "Delete file?", self->sdSelPath_, "Delete",
+              [](void *u) {
+                auto *s = static_cast<SettingsApp *>(u);
+                if (Storage::remove(s->sdSelPath_)) Toast::success("Deleted");
+                else Toast::error("Delete failed");
+                s->go(Page::SdBrowser);
+              },
+              self, true);
+        },
+        this);
+    lv_obj_set_width(db, lv_pct(100));
+    lv_obj_set_style_text_color(db, Theme::pal().error, 0);
   }
 
   // ------------------------------------------------------------ Reset
@@ -1199,6 +1399,11 @@ private:
   bool resetData_ = false;
   lv_timer_t *saveTimer_ = nullptr, *rebootTimer_ = nullptr;
   int pendBright_ = -1, pendVol_ = -1, pendAlarm_ = -1, pendLed_ = -1;
+  DirEntry *sdEntries_ = nullptr;
+  int sdCount_ = 0;
+  Ctx sdCtx_[kSdBrowseMax];
+  char sdPath_[192] = SD_ROOT;
+  char sdSelPath_[256] = {0};
 };
 } // namespace
 
