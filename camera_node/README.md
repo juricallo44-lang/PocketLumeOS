@@ -92,6 +92,21 @@ At other times it answers "pairing closed". It remembers up to 4 devices.
 Paired devices reconnect on their own. Forget a node in **Settings > Camera**
 on the device; the node removes the device too.
 
+## Picture and radio
+
+**Settings > Camera** on the device sets the live view size (160 x 120,
+320 x 240 or 640 x 480) and quality, the photo size and format (JPEG or
+lossless PNG), flip, mirror and the radio:
+
+- **Auto** starts at 26 Mbit/s and moves between 1 and 65 Mbit/s with the
+  link: down when many packets fail, up when none do.
+- **Long range** stays at 1 Mbit/s: slow, but it reaches farthest.
+- **Maximum speed** stays at 65 Mbit/s: the most frames per second, at short
+  range.
+
+The node and the device must run the same protocol version (2 since the
+640 x 480 update): flash both.
+
 ## How it finds the device
 
 While searching, the node spends about 200 ms on each channel. On each channel
