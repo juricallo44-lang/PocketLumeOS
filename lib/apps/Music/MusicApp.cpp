@@ -15,12 +15,26 @@
 #include "RadioStream.h"
 #include "Theme.h"
 #include "Toast.h"
+#include "Widgets.h"
+#include "os_logic/musicscan.h"
 #include "screens/MusicScreen.h"
 
 namespace {
 
 constexpr lv_coord_t kMiniH = 64;
 constexpr int kStack = 8;
+
+// Screens whose param is a track id (an album's, artist's or folder's
+// representative, or the track itself): a rescan renumbers them.
+bool holdsTrackId(const ScreenArgs &a) {
+  switch (a.id) {
+  case ScreenId::Artist:
+  case ScreenId::FileInfo:
+  case ScreenId::TagEditor: return true;
+  case ScreenId::Tracks: return a.list == ListKind::Album || a.list == ListKind::Artist || a.list == ListKind::Folder;
+  default: return false;
+  }
+}
 
 class MusicApp : public AppBase, public MusicNav {
 public:
@@ -30,7 +44,9 @@ public:
 
   void onCreate(lv_obj_t *root, const Intent &in) override {
     root_ = root;
+    s_app = this;
     MusicPlayer::begin();
+    MusicLib::addRemapHook(onRemap);
     RadioStore::begin();
     MusicWorker::begin();
     MStyle::begin();
@@ -55,6 +71,7 @@ public:
   }
 
   void onDestroy() override {
+    s_app = nullptr;
     if (timer_) lv_timer_del(timer_);
     timer_ = nullptr;
     lv_async_call_cancel(asyncRebuild, this);
@@ -134,6 +151,24 @@ private:
   uint32_t miniGen_ = 0;
   int miniPlaying_ = -1;
 
+  static MusicApp *s_app; // the open app, for the library's remap hook
+  bool idsMoved_ = false;  // a rescan renumbered tracks: the screen is rebuilt on the next tick
+
+  // UI task (MusicLib::poll), before the new table replaces the old one: the
+  // back stack follows its tracks to their new ids; a screen whose track is
+  // gone is dropped with everything above it.
+  static void onRemap(const int32_t *map, int oldCount, int newCount) {
+    MusicApp *a = s_app;
+    if (!a || !oslogic::idsMoved(map, oldCount, newCount)) return;
+    int32_t ids[kStack];
+    for (int i = 0; i < a->depth_; ++i) ids[i] = holdsTrackId(a->stack_[i]) ? a->stack_[i].param : -1;
+    int keep = oslogic::remapIds(ids, a->depth_, map, oldCount);
+    for (int i = 0; i < keep; ++i)
+      if (holdsTrackId(a->stack_[i])) a->stack_[i].param = ids[i];
+    a->depth_ = keep > 0 ? keep : 1; // Home (never a track) stays
+    a->idsMoved_ = true;
+  }
+
   static void asyncRebuild(void *ud) { static_cast<MusicApp *>(ud)->rebuild(); }
 
   // never rebuild under the widget whose event asked for it
@@ -144,6 +179,8 @@ private:
 
   void dropScreen() {
     if (!screen_) return;
+    // sheets, prompts and confirms of this screen call back into it: they go first
+    Ui::closeAllModals();
     screen_->destroy();
     delete screen_;
     screen_ = nullptr;
@@ -187,7 +224,11 @@ private:
   void tick() {
     uint32_t now = lv_tick_get();
     uint32_t gen = MusicLib::generation();
-    if (gen != libGen_) {
+    if (idsMoved_) { // every id the screen holds may name another track now
+      idsMoved_ = false;
+      libGen_ = gen;
+      reload();
+    } else if (gen != libGen_) {
       libGen_ = gen;
       if (screen_) screen_->onLibraryChanged();
     }
@@ -270,6 +311,8 @@ private:
     lv_bar_set_value(miniBar_, v, LV_ANIM_OFF);
   }
 };
+
+MusicApp *MusicApp::s_app = nullptr;
 
 } // namespace
 

@@ -63,8 +63,10 @@ int scanned();    // files examined by the running scan
 int skippedOverLimit(); // playable files the last scan left out (kMaxTracks reached)
 void poll();      // takes over a finished scan, saves changed lists (called every few hundred ms)
 uint32_t generation(); // changes whenever the table or the lists change
-using RemapFn = void (*)(const int32_t *newId, int oldCount);
-void setRemapHook(RemapFn fn); // called before a new table replaces the old one
+// Called before a new table replaces the old one: newId[old id] (-1 = gone),
+// the old and the new count. oldCount 0 with tracks before: no map, every id is lost.
+using RemapFn = void (*)(const int32_t *newId, int oldCount, int newCount);
+void addRemapHook(RemapFn fn); // up to 4 (the player, the app's screens)
 
 int count();
 const Track *track(int id); // nullptr when out of range

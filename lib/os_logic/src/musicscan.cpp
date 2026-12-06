@@ -52,4 +52,21 @@ int folderArtRank(const char *name) {
   return 0;
 }
 
+bool idsMoved(const int32_t *map, int oldCount, int newCount) {
+  if (oldCount != newCount) return true;
+  for (int i = 0; i < oldCount; ++i)
+    if (map[i] != i) return true;
+  return false;
+}
+
+int remapIds(int32_t *ids, int n, const int32_t *map, int oldCount) {
+  for (int i = 0; i < n; ++i) {
+    if (ids[i] < 0) continue;
+    int32_t to = map && ids[i] < oldCount ? map[ids[i]] : -1;
+    if (to < 0) return i;
+    ids[i] = to;
+  }
+  return n;
+}
+
 } // namespace oslogic

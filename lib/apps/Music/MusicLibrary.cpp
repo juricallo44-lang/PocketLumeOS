@@ -58,7 +58,8 @@ int s_stageN = 0;
 std::atomic<uint8_t> s_scan{kIdle};
 std::atomic<int> s_examined{0};
 uint32_t s_gen = 1;
-RemapFn s_hook = nullptr;
+constexpr int kMaxHooks = 4;
+RemapFn s_hooks[kMaxHooks] = {};
 int s_skipped = 0;          // last finished scan
 int s_stageSkipped = 0;     // written by the scan task
 bool s_stageHadSd = false;  // the scan saw the SD card
@@ -583,7 +584,15 @@ bool scanning() { return s_scan.load() != kIdle; }
 int scanned() { return s_examined.load(); }
 int skippedOverLimit() { return s_skipped; }
 uint32_t generation() { return s_gen; }
-void setRemapHook(RemapFn fn) { s_hook = fn; }
+void addRemapHook(RemapFn fn) {
+  for (RemapFn &h : s_hooks) {
+    if (h == fn) return;
+    if (!h) {
+      h = fn;
+      return;
+    }
+  }
+}
 
 void poll() {
   if (s_scan.load() == kDone) {
@@ -600,11 +609,13 @@ void poll() {
     int32_t *map = static_cast<int32_t *>(heap_caps_malloc(sizeof(int32_t) * (s_n ? s_n : 1), MALLOC_CAP_SPIRAM));
     if (map) {
       for (int i = 0; i < s_n; ++i) map[i] = findIn(s_stage, s_stageN, s_table[i].path, s_table[i].hash);
-      if (s_hook) s_hook(map, s_n);
+      for (RemapFn h : s_hooks)
+        if (h) h(map, s_n, s_stageN);
       heap_caps_free(map);
-    } else if (s_hook) {
+    } else {
       int32_t none = -1;
-      s_hook(&none, 0); // no map: the queue starts over
+      for (RemapFn h : s_hooks)
+        if (h) h(&none, 0, s_stageN); // no map: the queue starts over
     }
     heap_caps_free(s_table);
     s_table = s_stage;

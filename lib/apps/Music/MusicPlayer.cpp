@@ -132,7 +132,7 @@ void advance(int dir, bool automatic) {
   startCurrent();
 }
 
-void onRemap(const int32_t *map, int oldCount) {
+void onRemap(const int32_t *map, int oldCount, int) {
   bool kept = s_q.remap(map, oldCount);
   if (s_active && !kept) {
     AudioService::stop(); // the playing file is gone from the library
@@ -244,7 +244,7 @@ void tickFiles() {
 void begin() {
   if (s_timer) return;
   MusicLib::begin();
-  MusicLib::setRemapHook(onRemap);
+  MusicLib::addRemapHook(onRemap);
   int r = Settings::getInt("music", "rep", 0);
   s_repeat = r == 1 ? oslogic::Repeat::All : (r == 2 ? oslogic::Repeat::One : oslogic::Repeat::Off);
   s_shuffle = Settings::getInt("music", "shuf", 0) != 0;
