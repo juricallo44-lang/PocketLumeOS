@@ -68,10 +68,19 @@ jobs:
             - Phone (ES3C35P): `esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_ES3C35P.bin`
             - Camera node: `esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_CameraNode.bin`
 
+  # The site is rebuilt by a run of pages.yml on main: a Pages deployment made
+  # from the tag ref reports success but the site keeps serving the previous
+  # one (seen with v1.0.0). A workflow_dispatch from GITHUB_TOKEN does start
+  # a run, unlike most events it raises.
   flasher:
     needs: release
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/pages.yml
+      actions: write
+    steps:
+      - name: Rebuild the web flasher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" \
+            --ref "${{ github.event.repository.default_branch }}"

@@ -1,11 +1,10 @@
 # The web flasher on GitHub Pages: web/ plus the firmware of the latest
 # releases (served from the site, because ESP Web Tools fetches them from the
 # browser and release downloads have no CORS headers). Runs after every
-# release (called by release.yml), when web/ changes, or by hand.
+# release (started on main by release.yml), when web/ changes, or by hand.
 name: Web flasher
 
 on:
-  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
