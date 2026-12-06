@@ -1,8 +1,10 @@
 #include "AudioService.h"
 
 #include <Arduino.h>
+#include <atomic>
 #include <esp_heap_caps.h>
 #include <math.h>
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -18,9 +20,13 @@
 #include "os_logic/eq.h"
 #include "os_logic/media.h"
 #include "os_logic/misc.h"
+#include "os_logic/adts.h"
 #include "os_logic/mp3meta.h"
+#include "os_logic/mp4meta.h"
+#include "os_logic/spectrum.h"
 
 extern "C" {
+#include "aacdec.h"
 #include "esp_aec.h"
 #include "mp3dec.h"
 }
@@ -209,7 +215,7 @@ void renderFx(int16_t *buf, int frames) {
 }
 
 // ---------------------------------------------------------------- main sources
-enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3 };
+enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3, Aac };
 Main s_main = Main::None;
 bool s_paused = false;
 
@@ -297,7 +303,41 @@ oslogic::EqSettings s_eqSet = oslogic::eqDefaults();
 uint32_t s_eqRate = 0;
 volatile uint32_t s_fmtRate = 0, s_fmtBitrate = 0;
 volatile uint8_t s_fmtCh = 0, s_fmtBits = 0;
-volatile bool s_fmtMp3 = false, s_fmtVbr = false;
+volatile bool s_fmtMp3 = false, s_fmtVbr = false, s_fmtM4a = false;
+volatile uint8_t s_fmtCodec = 0; // AudioService::Codec
+
+// ---------------------------------------------------------------- spectrum (visualiser)
+// Computed on the audio task from the post-EQ output; published through two
+// buffers and a sequence counter, so neither side ever waits for the other.
+oslogic::Spectrum *s_spec = nullptr;
+std::atomic<bool> s_specOn{false};
+bool s_specWas = false;
+uint32_t s_specRate = 0;
+uint8_t s_specBuf[2][oslogic::kSpecBands];
+std::atomic<uint32_t> s_specSeq{0}; // 0 = no bands yet; the latest are in s_specBuf[seq & 1]
+
+void feedSpectrum(const int16_t *pcm, int frames, uint32_t rate) {
+  bool on = s_specOn.load(std::memory_order_relaxed);
+  if (on != s_specWas) {
+    s_specWas = on;
+    if (on && !s_spec) {
+      void *mem = heap_caps_malloc(sizeof(oslogic::Spectrum), MALLOC_CAP_SPIRAM);
+      if (mem) s_spec = new (mem) oslogic::Spectrum();
+      s_specRate = 0;
+    }
+    s_specSeq.store(0, std::memory_order_release);
+    if (s_spec) s_spec->reset();
+  }
+  if (!on || !s_spec || frames <= 0 || !rate) return;
+  if (rate != s_specRate) {
+    s_specRate = rate;
+    s_spec->begin(rate);
+  }
+  if (!s_spec->push(pcm, (size_t)frames, 2)) return;
+  uint32_t seq = s_specSeq.load(std::memory_order_relaxed) + 1;
+  memcpy(s_specBuf[seq & 1], s_spec->bands(), oslogic::kSpecBands);
+  s_specSeq.store(seq, std::memory_order_release);
+}
 
 void eqForRate(uint32_t rate) {
   s_eqRate = rate;
@@ -485,6 +525,270 @@ bool mp3Open(const char *path, uint32_t startMs) {
   s_fmtBits = 16;
   s_fmtMp3 = true;
   s_fmtVbr = s_mi.vbr;
+  s_fmtM4a = false;
+  s_fmtCodec = (uint8_t)AudioService::Codec::Mp3;
+  return true;
+}
+
+// ---------------------------------------------------------------- AAC: ADTS files and M4A (Helix AAC)
+constexpr size_t kAacIn = 8 * 1024;
+constexpr int kAacPcm = AAC_MAX_NSAMPS * 2 * 2; // 1024 frames, stereo, doubled by SBR
+FILE *s_aac = nullptr;
+HAACDecoder s_haac = nullptr;
+bool s_aM4a = false;
+oslogic::Mp4Samples s_aSmp;
+uint32_t s_aSample = 0;       // M4A: next sample
+uint8_t *s_aIn = nullptr;     // ADTS: input window; M4A: a window of the file
+uint8_t *s_aPtr = nullptr;
+int s_aLen = 0;
+uint32_t s_aWinOff = 0, s_aWinLen = 0; // M4A: file range held in s_aIn
+uint32_t s_aFilePos = 0, s_aStart = 0, s_aEnd = 0;
+int16_t *s_aPcm = nullptr;
+int s_aPcmN = 0, s_aPcmR = 0;
+uint64_t s_aPlayed = 0;
+uint32_t s_aBaseMs = 0;
+uint32_t s_aRate = 44100;
+uint32_t s_aDurMs = 0;
+bool s_aDone = false;
+
+void *psramAlloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+void psramFree(void *p) { heap_caps_free(p); }
+
+void aacClose() {
+  if (s_aac) {
+    FsLock l;
+    fclose(s_aac);
+  }
+  s_aac = nullptr;
+  if (s_haac) AACFreeDecoder(s_haac);
+  s_haac = nullptr;
+  s_aSmp.release();
+  if (s_aIn) heap_caps_free(s_aIn);
+  if (s_aPcm) heap_caps_free(s_aPcm);
+  s_aIn = nullptr;
+  s_aPcm = nullptr;
+}
+
+void aacSeekTo(uint32_t ms) {
+  if (s_aDurMs && ms >= s_aDurMs) ms = s_aDurMs - 1;
+  if (s_aM4a) {
+    s_aSample = s_aSmp.sampleForMs(ms);
+    s_aWinLen = 0;
+  } else {
+    // ADTS: linear by byte offset, then the decoder finds the next sync word
+    uint32_t span = s_aEnd - s_aStart;
+    s_aFilePos = s_aStart + (s_aDurMs ? (uint32_t)((uint64_t)span * ms / s_aDurMs) : 0);
+    s_aPtr = s_aIn;
+    s_aLen = 0;
+  }
+  if (s_haac) AACFlushCodec(s_haac);
+  s_aPcmN = s_aPcmR = 0;
+  s_aPlayed = 0;
+  s_aBaseMs = ms;
+  s_posMs = ms;
+  s_aDone = false;
+  s_eq.reset();
+}
+
+bool aacFill() {
+  if (s_aFilePos >= s_aEnd) return false;
+  if (s_aLen > 0 && s_aPtr != s_aIn) memmove(s_aIn, s_aPtr, (size_t)s_aLen);
+  s_aPtr = s_aIn;
+  size_t room = kAacIn - (size_t)s_aLen;
+  if (room > s_aEnd - s_aFilePos) room = s_aEnd - s_aFilePos;
+  if (room == 0) return true;
+  size_t got = fileReadAt(s_aac, s_aFilePos, s_aIn + s_aLen, room);
+  if (got == 0) {
+    s_aFilePos = s_aEnd;
+    return false;
+  }
+  s_aLen += (int)got;
+  s_aFilePos += (uint32_t)got;
+  return true;
+}
+
+// M4A: points s_aPtr/s_aLen at the next sample's bytes (read in windows of the file).
+bool m4aNextSample() {
+  uint32_t off = 0, size = 0;
+  if (!s_aSmp.sample(s_aSample, off, size) || size == 0 || size > kAacIn) return false;
+  if (off < s_aWinOff || off + size > s_aWinOff + s_aWinLen) {
+    size_t want = kAacIn;
+    if (s_aEnd - off < want) want = s_aEnd > off ? s_aEnd - off : 0;
+    if (want < size) return false;
+    size_t got = fileReadAt(s_aac, off, s_aIn, want);
+    if (got < size) return false;
+    s_aWinOff = off;
+    s_aWinLen = (uint32_t)got;
+  }
+  s_aPtr = s_aIn + (off - s_aWinOff);
+  s_aLen = (int)size;
+  ++s_aSample;
+  return true;
+}
+
+// Takes the decoded frame into s_aPcm (stereo); false when it has no samples.
+bool aacTakeFrame() {
+  AACFrameInfo fi;
+  AACGetLastFrameInfo(s_haac, &fi);
+  int ch = fi.nChans > 0 ? fi.nChans : 1;
+  int frames = fi.outputSamps / ch;
+  if (frames <= 0 || ch > 2) return false;
+  if (ch == 1)
+    for (int i = frames - 1; i >= 0; --i) s_aPcm[i * 2] = s_aPcm[i * 2 + 1] = s_aPcm[i];
+  if ((uint32_t)fi.sampRateOut != s_aRate && fi.sampRateOut > 0) {
+    s_aRate = (uint32_t)fi.sampRateOut;
+    AudioHal::setRate(s_aRate);
+    eqForRate(s_aRate);
+    s_fmtRate = s_aRate;
+  }
+  s_aPcmN = frames;
+  s_aPcmR = 0;
+  return true;
+}
+
+// Decodes the next frame; false at the end of the file.
+bool aacNextFrame() {
+  s_aPcmN = s_aPcmR = 0;
+  int errors = 0;
+  for (int guard = 0; guard < 64; ++guard) {
+    if (s_aM4a) {
+      if (!m4aNextSample()) return false;
+      int err = AACDecode(s_haac, &s_aPtr, &s_aLen, s_aPcm);
+      if (err == ERR_AAC_NONE && aacTakeFrame()) return true;
+      if (++errors > 32) return false; // a damaged sample is skipped
+      continue;
+    }
+    if (s_aLen < 2048) aacFill();
+    if (s_aLen < 7) return false;
+    int off = AACFindSyncWord(s_aPtr, s_aLen);
+    if (off < 0) {
+      s_aPtr += s_aLen - 1; // keep a possible first sync byte
+      s_aLen = 1;
+      if (!aacFill()) return false;
+      continue;
+    }
+    s_aPtr += off;
+    s_aLen -= off;
+    int err = AACDecode(s_haac, &s_aPtr, &s_aLen, s_aPcm);
+    if (err == ERR_AAC_NONE) {
+      if (aacTakeFrame()) return true;
+      continue;
+    }
+    if (err == ERR_AAC_INDATA_UNDERFLOW) {
+      if (!aacFill()) return false;
+      continue;
+    }
+    if (s_aLen > 0) { // damaged frame or false sync: step past it
+      ++s_aPtr;
+      --s_aLen;
+    }
+    if (++errors > 32) return false;
+  }
+  return true; // nothing decoded this round, try again next chunk
+}
+
+int renderAac(int16_t *buf, int frames) {
+  int n = 0;
+  while (n < frames) {
+    if (s_aPcmR >= s_aPcmN) {
+      if (!aacNextFrame()) {
+        s_aDone = true;
+        break;
+      }
+      if (s_aPcmN == 0) break;
+    }
+    int take = s_aPcmN - s_aPcmR;
+    if (take > frames - n) take = frames - n;
+    memcpy(buf + n * 2, s_aPcm + s_aPcmR * 2, (size_t)take * 4);
+    s_aPcmR += take;
+    n += take;
+  }
+  s_aPlayed += (uint64_t)n;
+  s_posMs = s_aBaseMs + (uint32_t)(s_aPlayed * 1000 / (s_aRate ? s_aRate : 44100));
+  return n;
+}
+
+// M4A decoder setup from the AudioSpecificConfig (raw blocks, no ADTS headers).
+bool m4aConfigure(const oslogic::Mp4Info &mi) {
+  static const int kRates[13] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+  if (!mi.aac || mi.ascLen < 2) return false;
+  uint8_t objType = mi.asc[0] >> 3;
+  if (objType != 2 && objType != 5 && objType != 29) return false; // LC, HE-AAC (SBR), HE-AAC v2 (core decoded)
+  uint8_t sfi = (uint8_t)((mi.asc[0] & 7) << 1 | mi.asc[1] >> 7);
+  uint8_t ch = (mi.asc[1] >> 3) & 0x0F;
+  AACFrameInfo fi;
+  memset(&fi, 0, sizeof(fi));
+  fi.nChans = ch ? ch : mi.channels;
+  fi.sampRateCore = sfi < 13 ? kRates[sfi] : (int)mi.rate;
+  fi.profile = AAC_PROFILE_LC;
+  if (fi.nChans < 1 || fi.nChans > 2 || !fi.sampRateCore) return false;
+  return AACSetRawBlockParams(s_haac, 0, &fi) == ERR_AAC_NONE;
+}
+
+bool aacOpen(const char *path, uint32_t startMs) {
+  uint32_t size = 0;
+  {
+    FsLock l;
+    s_aac = fopen(path, "rb");
+    if (s_aac && fseek(s_aac, 0, SEEK_END) == 0) size = (uint32_t)ftell(s_aac);
+  }
+  if (!s_aac) return false;
+  s_aM4a = Storage::hasExt(path, "m4a");
+  s_haac = AACInitDecoder();
+  s_aIn = static_cast<uint8_t *>(heap_caps_malloc(kAacIn, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!s_aIn) s_aIn = static_cast<uint8_t *>(heap_caps_malloc(kAacIn, MALLOC_CAP_SPIRAM));
+  s_aPcm = static_cast<int16_t *>(heap_caps_malloc(kAacPcm * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!s_aPcm) s_aPcm = static_cast<int16_t *>(heap_caps_malloc(kAacPcm * sizeof(int16_t), MALLOC_CAP_SPIRAM));
+  if (!s_haac || !s_aIn || !s_aPcm) {
+    aacClose();
+    return false;
+  }
+  uint32_t bitrate = 0;
+  uint8_t channels = 0;
+  s_aEnd = size;
+  s_aWinOff = s_aWinLen = 0;
+  if (s_aM4a) {
+    oslogic::Mp4Info mi;
+    if (!oslogic::probeMp4(fileReadAt, s_aac, size, mi) || !m4aConfigure(mi) ||
+        !s_aSmp.load(fileReadAt, s_aac, size, psramAlloc, psramFree)) {
+      aacClose();
+      return false;
+    }
+    s_aDurMs = mi.durationMs;
+    s_aRate = mi.rate;
+    bitrate = mi.avgBitrate;
+    channels = mi.channels;
+  } else {
+    oslogic::AdtsHeader h;
+    uint32_t ms = 0;
+    if (!oslogic::probeAdts(fileReadAt, s_aac, size, ms, bitrate, h)) {
+      aacClose();
+      return false;
+    }
+    uint8_t id3[10];
+    s_aStart = 0;
+    if (fileReadAt(s_aac, 0, id3, sizeof(id3)) == sizeof(id3) && !memcmp(id3, "ID3", 3))
+      s_aStart = 10 + ((uint32_t)(id3[6] & 0x7F) << 21 | (uint32_t)(id3[7] & 0x7F) << 14 |
+                       (uint32_t)(id3[8] & 0x7F) << 7 | (uint32_t)(id3[9] & 0x7F));
+    s_aDurMs = ms;
+    s_aRate = h.rate;
+    channels = h.channels;
+  }
+  if (startMs >= s_aDurMs) startMs = 0;
+  s_aFilePos = s_aStart;
+  s_aSample = 0;
+  s_aPtr = s_aIn;
+  s_aLen = 0;
+  aacSeekTo(startMs);
+  s_durMs = s_aDurMs;
+  s_fmtRate = s_aRate;
+  s_fmtBitrate = bitrate;
+  s_fmtCh = channels;
+  s_fmtBits = 16;
+  s_fmtMp3 = false;
+  s_fmtVbr = false;
+  s_fmtM4a = s_aM4a;
+  s_fmtCodec = (uint8_t)AudioService::Codec::Aac;
   return true;
 }
 
@@ -856,17 +1160,20 @@ void sipUplink() {
 void setMain(Main m) {
   if (s_main == Main::Wav && m != Main::Wav) wavClose();
   if (s_main == Main::Mp3 && m != Main::Mp3) mp3Close();
+  if (s_main == Main::Aac && m != Main::Aac) aacClose();
   if (s_main == Main::Record && m != Main::Record) stopRecordInternal(true);
   s_main = m;
   s_paused = false;
-  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3);
-  if (m != Main::Wav && m != Main::Mp3) {
+  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3 || m == Main::Aac);
+  if (m != Main::Wav && m != Main::Mp3 && m != Main::Aac) {
     s_fmtRate = 0;
     s_fmtBitrate = 0;
     s_fmtCh = 0;
     s_fmtBits = 0;
     s_fmtMp3 = false;
     s_fmtVbr = false;
+    s_fmtM4a = false;
+    s_fmtCodec = 0;
   }
   SystemState::update([music](SystemStateData &d) { d.musicPlaying = music; });
   if (m == Main::None) {
@@ -934,7 +1241,8 @@ void handle(AudioCmd &c) {
     s_fmtCh = (uint8_t)s_wi.channels;
     s_fmtBits = (uint8_t)s_wi.bits;
     s_fmtBitrate = s_wi.rate * s_wi.channels * s_wi.bits;
-    s_fmtMp3 = s_fmtVbr = false;
+    s_fmtMp3 = s_fmtVbr = s_fmtM4a = false;
+    s_fmtCodec = (uint8_t)AudioService::Codec::Wav;
     postState(AudioPlayState::Playing);
     break;
   }
@@ -953,6 +1261,21 @@ void handle(AudioCmd &c) {
     postState(AudioPlayState::Playing);
     break;
   }
+  case AudioOp::PlayAac: {
+    setMain(Main::None);
+    const char *path = static_cast<const char *>(c.ptr);
+    if (!path || !aacOpen(path, c.i > 0 ? (uint32_t)c.i : 0)) {
+      postState(AudioPlayState::Error);
+      break;
+    }
+    AudioHal::setRate(s_aRate);
+    eqForRate(s_aRate);
+    s_main = Main::Aac; // setMain would reset the format fields set by aacOpen
+    s_paused = false;
+    SystemState::update([](SystemStateData &d) { d.musicPlaying = true; });
+    postState(AudioPlayState::Playing);
+    break;
+  }
   case AudioOp::SetEq:
     if (c.ptr) {
       memcpy(&s_eqSet, c.ptr, sizeof(s_eqSet));
@@ -965,6 +1288,8 @@ void handle(AudioCmd &c) {
       uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
       if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
       mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
+    } else if (s_main == Main::Aac) {
+      aacSeekTo(c.i > 0 ? (uint32_t)c.i : 0);
     } else if (s_main == Main::Wav && s_durMs) {
       uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
       wavSeekBytes((uint32_t)((uint64_t)s_wi.dataBytes * ms / s_durMs));
@@ -1038,7 +1363,8 @@ void handle(AudioCmd &c) {
     }
     break;
   case AudioOp::Pause:
-    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3) {
+    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3 ||
+        s_main == Main::Aac) {
       s_paused = true;
       postState(AudioPlayState::Paused);
     }
@@ -1056,6 +1382,7 @@ void handle(AudioCmd &c) {
       if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
       mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
     }
+    if (s_main == Main::Aac) aacSeekTo((uint32_t)((uint64_t)s_aDurMs * c.u8 / 100));
     s_eq.reset();
     break;
   case AudioOp::MicMonitor:
@@ -1214,6 +1541,7 @@ void task(void *) {
         needOut = true;
         int n = renderWav(s_frame, kChunk);
         if (n > 0) s_eq.process(s_frame, n);
+        feedSpectrum(s_frame, n, s_wi.rate);
         if (n == 0 && s_wavRead >= s_wi.dataBytes) {
           setMain(Main::None);
           postState(AudioPlayState::Finished);
@@ -1225,7 +1553,20 @@ void task(void *) {
         needOut = true;
         int n = renderMp3(s_frame, kChunk);
         if (n > 0) s_eq.process(s_frame, n);
+        feedSpectrum(s_frame, n, s_mRate);
         if (n == 0 && s_mDone) {
+          setMain(Main::None);
+          postState(AudioPlayState::Finished);
+        }
+      }
+      break;
+    case Main::Aac:
+      if (!s_paused) {
+        needOut = true;
+        int n = renderAac(s_frame, kChunk);
+        if (n > 0) s_eq.process(s_frame, n);
+        feedSpectrum(s_frame, n, s_aRate);
+        if (n == 0 && s_aDone) {
           setMain(Main::None);
           postState(AudioPlayState::Finished);
         }
@@ -1307,15 +1648,19 @@ void playWav(const char *path, uint32_t startByte) {
   send(c);
 }
 
-bool isPlayable(const char *path) { return Storage::hasExt(path, "mp3") || Storage::hasExt(path, "wav"); }
+bool isPlayable(const char *path) {
+  return Storage::hasExt(path, "mp3") || Storage::hasExt(path, "wav") || Storage::hasExt(path, "aac") ||
+         Storage::hasExt(path, "m4a");
+}
 
 void playFile(const char *path, uint32_t startMs) {
-  if (!Storage::hasExt(path, "mp3")) {
+  bool aac = Storage::hasExt(path, "aac") || Storage::hasExt(path, "m4a");
+  if (!aac && !Storage::hasExt(path, "mp3")) {
     playWav(path, 0);
     if (startMs) seekMs(startMs);
     return;
   }
-  AudioCmd c = cmd(AudioOp::PlayMp3);
+  AudioCmd c = cmd(aac ? AudioOp::PlayAac : AudioOp::PlayMp3);
   c.ptr = EventBus::dupString(path);
   c.i = (int32_t)startMs;
   send(c);
@@ -1351,6 +1696,8 @@ TrackFormat trackFormat() {
   f.bits = s_fmtBits;
   f.mp3 = s_fmtMp3;
   f.vbr = s_fmtVbr;
+  f.codec = (Codec)s_fmtCodec;
+  f.m4a = s_fmtM4a;
   return f;
 }
 
@@ -1457,7 +1804,8 @@ void sipEnd() {
 
 AudioPlayState state() { return s_state; }
 bool mainActive() {
-  return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3;
+  return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3 ||
+         s_main == Main::Aac;
 }
 uint32_t positionMs() { return s_posMs; }
 uint32_t durationMs() { return s_durMs; }
@@ -1509,6 +1857,19 @@ bool probeWav(const char *path, WavInfo &out) {
   }
   fclose(f);
   return ok && fmt && data;
+}
+
+void spectrumEnable(bool on) { s_specOn.store(on, std::memory_order_relaxed); }
+
+bool spectrumBands(uint8_t out[oslogic::kSpecBands]) {
+  for (int tries = 0; tries < 3; ++tries) {
+    uint32_t a = s_specSeq.load(std::memory_order_acquire);
+    if (!a) return false;
+    memcpy(out, s_specBuf[a & 1], oslogic::kSpecBands);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (s_specSeq.load(std::memory_order_relaxed) == a) return true;
+  }
+  return false;
 }
 
 } // namespace AudioService

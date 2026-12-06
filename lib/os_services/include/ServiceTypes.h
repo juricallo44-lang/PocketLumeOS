@@ -60,7 +60,8 @@ enum class AudioOp : uint8_t {
   SipEnd,
   PlayMp3,     // ptr = path; i = start position in ms
   SetEq,       // ptr = oslogic::EqSettings copy
-  SeekMs,      // i = position in ms (WAV and MP3)
+  SeekMs,      // i = position in ms (WAV, MP3, AAC, M4A)
+  PlayAac,     // ptr = path (.aac ADTS or .m4a); i = start position in ms
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,

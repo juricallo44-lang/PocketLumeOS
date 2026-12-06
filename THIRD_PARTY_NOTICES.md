@@ -24,6 +24,19 @@ compliance with that License. Unless required by applicable law or agreed to
 in writing, they are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND.
 
+## Helix AAC decoder (lib/helix_aac)
+
+`lib/helix_aac/src` holds the RealNetworks Helix fixed-point HE-AAC decoder,
+copied unmodified from `src/libhelix-aac` of
+https://github.com/pschatzmann/arduino-libhelix (tag v0.9.4). Those files
+are Portions Copyright (c) 1995-2005 RealNetworks, Inc. and are licensed
+under the RealNetworks Public Source License (`lib/helix_aac/RPSL.txt`) or,
+for RCSL licensees, the RealNetworks Community Source License
+(`lib/helix_aac/RCSL.txt`); they are not under the MIT License. The small
+shims next to them (`ConfigHelix.h` and `utils/`) are this project's own
+(MIT). The MP3 decoder is the same Helix code, from the framework's
+`esp-libhelix-mp3` component.
+
 ## Libraries downloaded at build time
 
 These are not stored in this repository. PlatformIO downloads them when you

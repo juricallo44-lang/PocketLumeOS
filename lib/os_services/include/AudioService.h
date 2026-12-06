@@ -7,6 +7,7 @@
 
 #include "ServiceTypes.h"
 #include "os_logic/eq.h"
+#include "os_logic/spectrum.h"
 
 namespace AudioService {
 void begin(uint8_t volume);
@@ -17,10 +18,16 @@ void playDtmf(char key, uint16_t ms = 150);
 void playSequence(SoundId id);
 void loopSequence(SoundId id);    // repeats until stop() (alarm)
 void playWav(const char *path, uint32_t startByte = 0);
-// Music file by extension: .mp3 (MPEG-1/2/2.5 layer III, libhelix) or .wav.
-// The music equalizer applies to both.
+// Music file by extension: .mp3 (MPEG-1/2/2.5 layer III, libhelix), .wav,
+// .aac (ADTS) or .m4a (AAC in MP4; Helix AAC, LC and HE-AAC). The music
+// equalizer applies to all of them.
 void playFile(const char *path, uint32_t startMs = 0);
-bool isPlayable(const char *path);  // .mp3 or .wav name
+bool isPlayable(const char *path);  // .mp3, .wav, .aac or .m4a name
+enum class Codec : uint8_t { None, Mp3, Wav, Aac };
+// Spectrum of the music output (after the EQ), for the visualiser. Computed
+// only while enabled; bands are 0..255, kSpecBands of them.
+void spectrumEnable(bool on);
+bool spectrumBands(uint8_t out[oslogic::kSpecBands]); // latest bands; false when none yet
 void setEq(const oslogic::EqSettings &s); // applied at once; the caller saves it (NVS music/eq)
 oslogic::EqSettings savedEq();             // music/eq from NVS (defaults when unset)
 void seekMs(uint32_t ms);
@@ -59,6 +66,8 @@ struct TrackFormat {
   uint8_t bits;
   bool mp3;
   bool vbr;
+  Codec codec;
+  bool m4a;   // AAC from an MP4 container
 };
 TrackFormat trackFormat();
 int chiptuneCount();
