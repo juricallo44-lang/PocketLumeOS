@@ -20,8 +20,8 @@ translations of the user guide are all welcome.
 1. Install [PlatformIO](https://platformio.org/install) (the CLI or the VS Code extension).
 2. Clone the repository and build:
    ```bash
-   git clone https://github.com/juricallo44-lang/PocketlumeOS.git
-   cd PocketlumeOS
+   git clone https://github.com/juricallo44-lang/PocketLumeOS.git
+   cd PocketLumeOS
    pio run
    ```
 3. For host tests you also need `gcc`/`g++` on PATH:

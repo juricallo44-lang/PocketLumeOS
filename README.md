@@ -6,7 +6,7 @@
 44 apps, a real launcher, a lock screen, three themes and device-to-device messaging.
 It runs entirely on an inexpensive microcontroller display board.
 
-[![CI](https://github.com/juricallo44-lang/PocketlumeOS/actions/workflows/ci.yml/badge.svg)](https://github.com/juricallo44-lang/PocketlumeOS/actions/workflows/ci.yml)
+[![CI](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml/badge.svg)](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-ESP32--S3-orange)
 ![LVGL](https://img.shields.io/badge/LVGL-8.3.11-informational)
@@ -65,7 +65,7 @@ See [docs/HARDWARE.md](docs/HARDWARE.md) for the full pin map.
 
 ## Flash it in 2 minutes
 
-Each [release](https://github.com/juricallo44-lang/PocketlumeOS/releases) has a
+Each [release](https://github.com/juricallo44-lang/PocketLumeOS/releases) has a
 single **`PocketlumeOS_ES3C35P.bin`**. It contains the bootloader, the partition
 table and the app together.
 
@@ -93,8 +93,8 @@ You need [PlatformIO](https://platformio.org/install), either the CLI or the
 VS Code extension. Everything else downloads on the first build.
 
 ```bash
-git clone https://github.com/juricallo44-lang/PocketlumeOS.git
-cd PocketlumeOS
+git clone https://github.com/juricallo44-lang/PocketLumeOS.git
+cd PocketLumeOS
 pio run                    # build the firmware
 pio run -t upload          # flash it over USB
 pio device monitor         # watch the serial log (115200 baud)

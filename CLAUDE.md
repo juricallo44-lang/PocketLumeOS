@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-PocketlumeOS (formerly ObsidianOS; repository juricallo44-lang/PocketlumeOS):
+PocketlumeOS (formerly ObsidianOS; repository juricallo44-lang/PocketLumeOS):
 firmware for the ES3C35P (3.5" ESP32-S3 display board, "CYD") plus the
 `camera_node/` firmware for the ESP32-S3 + OV7670 wireless camera.
 PlatformIO, Arduino on ESP-IDF 5.5, LVGL 8.3. Design notes are in
