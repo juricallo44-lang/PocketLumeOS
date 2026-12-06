@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "AppKit.h"
+#include "pl_version.h"
 #include "AppManager.h"
 #include "AudioService.h"
 #include "Battery.h"
@@ -176,7 +177,8 @@ private:
     lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     Ui::label(hero, "PocketlumeOS", Theme::big());
-    lv_obj_t *sub = Ui::labelWrap(hero, "44 apps for the ES3C35P (ESP32-S3, 320 x 480)", Theme::small());
+    lv_obj_t *sub = Ui::labelWrap(hero, "Version " PL_VERSION " - 44 apps for the ES3C35P (ESP32-S3, 320 x 480)",
+                                  Theme::small());
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *c = section("Live telemetry (1 s)");
     for (int i = 0; i < TCount; ++i) {
@@ -217,7 +219,7 @@ private:
     snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     setTele(TMac, b);
     setTele(TTls, NetService::tlsVerified() ? "verified (CA bundle)" : "TLS: unverified");
-    setTele(TBuild, __DATE__ " " __TIME__);
+    setTele(TBuild, PL_VERSION ", " __DATE__ " " __TIME__);
     snprintf(b, sizeof(b), "LVGL %d.%d.%d, ArduinoJson %s, Arduino-ESP32 %d.%d.%d, ESP-IDF %s, Arduino_GFX + "
                            "own ST77922 driver",
              LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, ARDUINOJSON_VERSION,

@@ -6,6 +6,7 @@
 #include <lvgl.h>
 
 #include "AppRegistry.h"
+#include "pl_version.h"
 #include "AudioHal.h"
 #include "AudioService.h"
 #include "Battery.h"
@@ -44,6 +45,7 @@ void logChip() {
   esp_chip_info(&ci);
   uint32_t flash = 0;
   esp_flash_get_size(nullptr, &flash);
+  Log::printf("boot: PocketlumeOS %s\n", PL_VERSION);
   Log::printf("boot: %s rev %u.%u, %d cores, flash %lu MB, PSRAM %lu KB\n", ESP.getChipModel(),
               (unsigned)(ci.revision / 100), (unsigned)(ci.revision % 100), ci.cores, (unsigned long)(flash >> 20),
               (unsigned long)(ESP.getPsramSize() >> 10));
