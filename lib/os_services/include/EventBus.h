@@ -49,6 +49,8 @@ enum class EventType : uint16_t {
   CamSnapshot,    // i0 = 1 saved / 0 failed; payload = CameraLink::Snapshot* (null on failure)
   CamRecord,      // i0 = 1 started / 0 saved / -1 failed; i1 = length ms; payload = char* path, or the reason
   MusicTagsSaved, // i0 = track id; i1 = 0 saved / <0 error (MusicTags::errorText)
+  MusicArt,       // i0 = track id; i1 = ArtSize (px): a cover thumbnail is ready (MusicWorker::art)
+  MusicLyrics,    // i0 = track id; i1 = 1 synced / 0 plain / -1 none (MusicWorker::takeLyrics)
 };
 
 struct UiEvent {
