@@ -8,6 +8,7 @@
 #include "Display.h"
 #include "Keyboard.h"
 #include "LedService.h"
+#include "MediaCard.h"
 #include "NetService.h"
 #include "Notifications.h"
 #include "Power.h"
@@ -27,6 +28,24 @@ lv_obj_t *s_notifList = nullptr;
 uint32_t s_notifVersion = 0;
 lv_timer_t *s_saveTimer = nullptr;
 lv_timer_t *s_pollTimer = nullptr;
+lv_obj_t *s_media = nullptr; // media tile, hidden while nothing plays
+
+constexpr lv_coord_t kPanelH = 408;      // without the media tile
+constexpr lv_coord_t kPanelMediaH = 500; // with it (88 px tile + 8 px gap; ends at the screen bottom)
+
+lv_coord_t panelHeight() { return s_media && !lv_obj_has_flag(s_media, LV_OBJ_FLAG_HIDDEN) ? kPanelMediaH : kPanelH; }
+
+void updateMedia() {
+  if (!s_media || !s_panel) return;
+  bool show = MediaCard::hasMedia();
+  bool shown = !lv_obj_has_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+  if (show != shown) {
+    if (show) lv_obj_clear_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_height(s_panel, panelHeight());
+  }
+  if (show) MediaCard::update(s_media);
+}
 
 enum Toggle { T_WIFI = 0, T_LED, T_DND, T_DARK };
 
@@ -199,6 +218,7 @@ void slide(lv_coord_t from, lv_coord_t to, bool closing) {
       s_ov = nullptr;
       s_panel = nullptr;
       s_notifList = nullptr;
+      s_media = nullptr;
       for (auto &t : s_toggles) t = nullptr;
     });
   lv_anim_start(&a);
@@ -227,8 +247,7 @@ void open() {
   lv_obj_add_style(s_panel, Theme::sheet(), 0);
   lv_obj_set_style_radius(s_panel, 24, 0);
   lv_obj_set_style_pad_top(s_panel, 30, 0);
-  lv_obj_set_size(s_panel, 320, 408);
-  lv_obj_set_y(s_panel, -408);
+  lv_obj_set_size(s_panel, 320, kPanelH);
   lv_obj_set_flex_flow(s_panel, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(s_panel, 8, 0);
   lv_obj_clear_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
@@ -238,6 +257,18 @@ void open() {
         if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_TOP) ControlCenter::close();
       },
       LV_EVENT_GESTURE, nullptr);
+
+  MediaCard::Opts mo = {64, true,
+                        [](void *) {
+                          ControlCenter::close();
+                          AppManager::launch(AppId::Music);
+                        },
+                        nullptr};
+  s_media = MediaCard::create(s_panel, mo);
+  lv_obj_set_height(s_media, 88);
+  lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+  updateMedia(); // shows it and sets the panel height when something plays
+  lv_obj_set_y(s_panel, -panelHeight());
 
   lv_obj_t *tg = Ui::row(s_panel, 0);
   lv_obj_set_flex_align(tg, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -310,9 +341,10 @@ void open() {
   s_pollTimer = lv_timer_create(
       [](lv_timer_t *) {
         if (s_notifList && s_notifVersion != NotificationCenter::version()) buildNotifs();
+        updateMedia();
       },
       500, nullptr);
-  slide(-408, -20, false);
+  slide(-panelHeight(), -20, false);
 }
 
 void close() {
@@ -321,7 +353,7 @@ void close() {
     lv_timer_del(s_pollTimer);
     s_pollTimer = nullptr;
   }
-  slide(lv_obj_get_y(s_panel), -408, true);
+  slide(lv_obj_get_y(s_panel), -panelHeight(), true);
 }
 
 bool isOpen() { return s_ov != nullptr; }
@@ -330,6 +362,7 @@ void refresh() {
   if (!s_ov) return;
   for (int i = 0; i < 4; ++i) styleToggle(i);
   buildNotifs();
+  updateMedia();
 }
 
 } // namespace ControlCenter
