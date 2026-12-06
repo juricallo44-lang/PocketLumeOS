@@ -13,6 +13,7 @@
 #include "Es8311.h"
 #include "EventBus.h"
 #include "Log.h"
+#include "RadioStream.h"
 #include "Settings.h"
 #include "SipService.h"
 #include "Storage.h"
@@ -215,8 +216,9 @@ void renderFx(int16_t *buf, int frames) {
 }
 
 // ---------------------------------------------------------------- main sources
-enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3, Aac };
+enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3, Aac, Stream };
 Main s_main = Main::None;
+volatile bool s_streaming = false; // s_main == Main::Stream, for other tasks
 bool s_paused = false;
 
 // WAV streaming through a PSRAM ring buffer
@@ -360,6 +362,7 @@ uint64_t s_mPlayed = 0;       // frames played since s_mBaseMs
 uint32_t s_mBaseMs = 0;
 uint32_t s_mRate = 44100;
 bool s_mDone = false;
+bool s_mStream = false;       // input comes from RadioStream, not a file
 
 size_t fileReadAt(void *ctx, uint32_t off, uint8_t *buf, size_t len) {
   FILE *f = static_cast<FILE *>(ctx);
@@ -380,6 +383,7 @@ void mp3Close() {
   if (s_mPcm) heap_caps_free(s_mPcm);
   s_mIn = nullptr;
   s_mPcm = nullptr;
+  s_mStream = false;
 }
 
 void mp3SeekTo(uint32_t off, uint32_t ms) {
@@ -396,10 +400,15 @@ void mp3SeekTo(uint32_t off, uint32_t ms) {
 
 // Tops up the input window; false when no more file data.
 bool mp3Fill() {
-  if (s_mFilePos >= s_mEnd) return false;
+  if (!s_mStream && s_mFilePos >= s_mEnd) return false;
   if (s_mLen > 0 && s_mPtr != s_mIn) memmove(s_mIn, s_mPtr, (size_t)s_mLen);
   s_mPtr = s_mIn;
   size_t room = kMp3In - (size_t)s_mLen;
+  if (s_mStream) { // no data yet is not the end: the caller plays silence and tries again
+    size_t got = room ? RadioStream::read(s_mIn + s_mLen, room) : 0;
+    s_mLen += (int)got;
+    return got > 0;
+  }
   if (room > s_mEnd - s_mFilePos) room = s_mEnd - s_mFilePos;
   if (room == 0) return true;
   size_t got;
@@ -550,6 +559,7 @@ uint32_t s_aBaseMs = 0;
 uint32_t s_aRate = 44100;
 uint32_t s_aDurMs = 0;
 bool s_aDone = false;
+bool s_aStream = false; // input comes from RadioStream (ADTS), not a file
 
 void *psramAlloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
 void psramFree(void *p) { heap_caps_free(p); }
@@ -567,6 +577,7 @@ void aacClose() {
   if (s_aPcm) heap_caps_free(s_aPcm);
   s_aIn = nullptr;
   s_aPcm = nullptr;
+  s_aStream = false;
 }
 
 void aacSeekTo(uint32_t ms) {
@@ -591,10 +602,15 @@ void aacSeekTo(uint32_t ms) {
 }
 
 bool aacFill() {
-  if (s_aFilePos >= s_aEnd) return false;
+  if (!s_aStream && s_aFilePos >= s_aEnd) return false;
   if (s_aLen > 0 && s_aPtr != s_aIn) memmove(s_aIn, s_aPtr, (size_t)s_aLen);
   s_aPtr = s_aIn;
   size_t room = kAacIn - (size_t)s_aLen;
+  if (s_aStream) {
+    size_t got = room ? RadioStream::read(s_aIn + s_aLen, room) : 0;
+    s_aLen += (int)got;
+    return got > 0;
+  }
   if (room > s_aEnd - s_aFilePos) room = s_aEnd - s_aFilePos;
   if (room == 0) return true;
   size_t got = fileReadAt(s_aac, s_aFilePos, s_aIn + s_aLen, room);
@@ -790,6 +806,70 @@ bool aacOpen(const char *path, uint32_t startMs) {
   s_fmtM4a = s_aM4a;
   s_fmtCodec = (uint8_t)AudioService::Codec::Aac;
   return true;
+}
+
+// ---------------------------------------------------------------- internet radio (RadioStream ring)
+bool s_sMp3 = true; // which decoder the stream uses
+
+bool streamOpen() {
+  AudioService::Codec codec = RadioStream::codec();
+  s_sMp3 = codec == AudioService::Codec::Mp3;
+  if (codec != AudioService::Codec::Mp3 && codec != AudioService::Codec::Aac) return false;
+  if (s_sMp3) {
+    s_hmp3 = MP3InitDecoder();
+    s_mIn = static_cast<uint8_t *>(heap_caps_malloc(kMp3In, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_mIn) s_mIn = static_cast<uint8_t *>(heap_caps_malloc(kMp3In, MALLOC_CAP_SPIRAM));
+    s_mPcm = static_cast<int16_t *>(heap_caps_malloc(1152 * 2 * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_hmp3 || !s_mIn || !s_mPcm) {
+      mp3Close();
+      return false;
+    }
+    s_mStream = true;
+    s_mEnd = UINT32_MAX;
+    s_mRate = 44100;
+    mp3SeekTo(0, 0);
+  } else {
+    s_haac = AACInitDecoder();
+    s_aIn = static_cast<uint8_t *>(heap_caps_malloc(kAacIn, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_aIn) s_aIn = static_cast<uint8_t *>(heap_caps_malloc(kAacIn, MALLOC_CAP_SPIRAM));
+    s_aPcm = static_cast<int16_t *>(heap_caps_malloc(kAacPcm * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_aPcm) s_aPcm = static_cast<int16_t *>(heap_caps_malloc(kAacPcm * sizeof(int16_t), MALLOC_CAP_SPIRAM));
+    if (!s_haac || !s_aIn || !s_aPcm) {
+      aacClose();
+      return false;
+    }
+    s_aStream = true;
+    s_aM4a = false;
+    s_aStart = s_aFilePos = 0;
+    s_aEnd = UINT32_MAX;
+    s_aDurMs = 0;
+    s_aRate = 44100;
+    s_aPtr = s_aIn;
+    s_aLen = 0;
+    s_aPcmN = s_aPcmR = 0;
+    s_aPlayed = 0;
+    s_aBaseMs = 0;
+    s_aDone = false;
+  }
+  s_durMs = 0;
+  s_posMs = 0;
+  s_fmtRate = 0; // known after the first frame
+  s_fmtBitrate = RadioStream::bitrate();
+  s_fmtCh = 0;
+  s_fmtBits = 16;
+  s_fmtMp3 = s_sMp3;
+  s_fmtVbr = false;
+  s_fmtM4a = false;
+  s_fmtCodec = (uint8_t)codec;
+  s_eq.reset();
+  return true;
+}
+
+int renderStream(int16_t *buf, int frames) {
+  int n = s_sMp3 ? renderMp3(buf, frames) : renderAac(buf, frames);
+  s_mDone = s_aDone = false; // a live stream has no end: an empty buffer plays as silence
+  if (n > 0 && !s_fmtCh) s_fmtCh = 2;
+  return n;
 }
 
 void wavSeekBytes(uint32_t off) {
@@ -1161,11 +1241,17 @@ void setMain(Main m) {
   if (s_main == Main::Wav && m != Main::Wav) wavClose();
   if (s_main == Main::Mp3 && m != Main::Mp3) mp3Close();
   if (s_main == Main::Aac && m != Main::Aac) aacClose();
+  if (s_main == Main::Stream && m != Main::Stream) {
+    mp3Close();
+    aacClose();
+  }
+  s_streaming = m == Main::Stream;
   if (s_main == Main::Record && m != Main::Record) stopRecordInternal(true);
   s_main = m;
   s_paused = false;
-  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3 || m == Main::Aac);
-  if (m != Main::Wav && m != Main::Mp3 && m != Main::Aac) {
+  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3 || m == Main::Aac ||
+                m == Main::Stream);
+  if (m != Main::Wav && m != Main::Mp3 && m != Main::Aac && m != Main::Stream) {
     s_fmtRate = 0;
     s_fmtBitrate = 0;
     s_fmtCh = 0;
@@ -1276,6 +1362,21 @@ void handle(AudioCmd &c) {
     postState(AudioPlayState::Playing);
     break;
   }
+  case AudioOp::PlayStream: {
+    setMain(Main::None);
+    if (!streamOpen()) {
+      postState(AudioPlayState::Error);
+      break;
+    }
+    AudioHal::setRate(44100);
+    eqForRate(44100);
+    s_main = Main::Stream; // setMain would reset the format fields set by streamOpen
+    s_streaming = true;
+    s_paused = false;
+    SystemState::update([](SystemStateData &d) { d.musicPlaying = true; });
+    postState(AudioPlayState::Playing);
+    break;
+  }
   case AudioOp::SetEq:
     if (c.ptr) {
       memcpy(&s_eqSet, c.ptr, sizeof(s_eqSet));
@@ -1364,7 +1465,7 @@ void handle(AudioCmd &c) {
     break;
   case AudioOp::Pause:
     if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3 ||
-        s_main == Main::Aac) {
+        s_main == Main::Aac || s_main == Main::Stream) {
       s_paused = true;
       postState(AudioPlayState::Paused);
     }
@@ -1570,6 +1671,14 @@ void task(void *) {
           setMain(Main::None);
           postState(AudioPlayState::Finished);
         }
+      }
+      break;
+    case Main::Stream:
+      if (!s_paused) {
+        needOut = true;
+        int n = renderStream(s_frame, kChunk);
+        if (n > 0) s_eq.process(s_frame, n);
+        feedSpectrum(s_frame, n, s_sMp3 ? s_mRate : s_aRate);
       }
       break;
     case Main::Chip:
@@ -1805,7 +1914,7 @@ void sipEnd() {
 AudioPlayState state() { return s_state; }
 bool mainActive() {
   return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3 ||
-         s_main == Main::Aac;
+         s_main == Main::Aac || s_main == Main::Stream;
 }
 uint32_t positionMs() { return s_posMs; }
 uint32_t durationMs() { return s_durMs; }
@@ -1858,6 +1967,13 @@ bool probeWav(const char *path, WavInfo &out) {
   fclose(f);
   return ok && fmt && data;
 }
+
+void playStream() {
+  AudioCmd c = cmd(AudioOp::PlayStream);
+  send(c);
+}
+
+bool streaming() { return s_streaming; }
 
 void spectrumEnable(bool on) { s_specOn.store(on, std::memory_order_relaxed); }
 

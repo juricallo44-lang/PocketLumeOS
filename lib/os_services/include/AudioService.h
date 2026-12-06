@@ -28,6 +28,10 @@ enum class Codec : uint8_t { None, Mp3, Wav, Aac };
 // only while enabled; bands are 0..255, kSpecBands of them.
 void spectrumEnable(bool on);
 bool spectrumBands(uint8_t out[oslogic::kSpecBands]); // latest bands; false when none yet
+// Internet radio: decodes what RadioStream buffers (MP3 or ADTS AAC, as it
+// reports). Plays silence while the buffer is empty; never "finishes".
+void playStream();
+bool streaming(); // the stream source is playing or paused
 void setEq(const oslogic::EqSettings &s); // applied at once; the caller saves it (NVS music/eq)
 oslogic::EqSettings savedEq();             // music/eq from NVS (defaults when unset)
 void seekMs(uint32_t ms);

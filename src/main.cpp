@@ -27,6 +27,7 @@
 #include "Notifications.h"
 #include "Settings.h"
 #include "Shell.h"
+#include "RadioStream.h"
 #include "SipService.h"
 #include "Storage.h"
 #include "Stores.h"
@@ -139,6 +140,7 @@ void setup() {
   ChatService::begin();
   CameraLink::begin();
   SipService::begin();
+  RadioStream::begin(); // internet radio task (idle until a station plays)
   // 9. tasks (§4.1); the UI task shows the splash, fades in and plays the chime
   s_shellCfg.apps = AppRegistry::table();
   s_shellCfg.appCount = AppRegistry::count();

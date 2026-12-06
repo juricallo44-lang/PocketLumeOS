@@ -62,6 +62,7 @@ enum class AudioOp : uint8_t {
   SetEq,       // ptr = oslogic::EqSettings copy
   SeekMs,      // i = position in ms (WAV, MP3, AAC, M4A)
   PlayAac,     // ptr = path (.aac ADTS or .m4a); i = start position in ms
+  PlayStream,  // internet radio: decode RadioStream::read() with RadioStream::codec()
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,
