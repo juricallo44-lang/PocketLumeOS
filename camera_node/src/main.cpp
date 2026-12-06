@@ -19,11 +19,11 @@
 #include <esp_camera.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
-#include <img_converters.h>
 #include <string.h>
 
 #include "CamCrypto.h"
 #include "cam_pins.h"
+#include "esp_jpeg_enc.h"
 #include "os_logic/camproto.h"
 #include "os_logic/pixels.h"
 
@@ -443,6 +443,57 @@ bool cameraStart(Res r, bool first) {
 
 bool cameraInit() { return cameraStart(Res::Qvga, true); }
 
+// JPEG encoding with Espressif's esp_new_jpeg (camera_node/lib/esp_new_jpeg):
+// it takes the sensor's YUYV straight (no RGB step) and is several times
+// faster than esp32-camera's frame2jpg on the ESP32-S3. Each frame opens its
+// own encoder with that frame's quality (the rate control changes it often);
+// opening is cheap next to the encode. The input must be 16-byte aligned on
+// the ESP32-S3, so a frame that is not is copied first.
+uint8_t *g_jpegAligned = nullptr; // used only by the encoder task
+size_t g_jpegAlignedCap = 0;
+
+bool encodeJpeg(const camera_fb_t &f, bool yuv, uint8_t quality, uint8_t *&out, size_t &outLen) {
+  jpeg_enc_config_t c = {};
+  c.width = (int)f.width;
+  c.height = (int)f.height;
+  c.src_type = yuv ? JPEG_PIXEL_FORMAT_YCbYCr : JPEG_PIXEL_FORMAT_RGB565_BE;
+  c.subsampling = JPEG_SUBSAMPLE_420;
+  c.quality = quality;
+  c.rotate = JPEG_ROTATE_0D;
+  c.task_enable = false; // the second task only helps RGB input
+  const uint8_t *in = f.buf;
+  if (reinterpret_cast<uintptr_t>(in) & 15u) {
+    if (g_jpegAlignedCap < f.len) {
+      if (g_jpegAligned) jpeg_free_align(g_jpegAligned);
+      g_jpegAligned = static_cast<uint8_t *>(jpeg_calloc_align(f.len, 16));
+      g_jpegAlignedCap = g_jpegAligned ? f.len : 0;
+      if (!g_jpegAligned) return false;
+    }
+    memcpy(g_jpegAligned, f.buf, f.len);
+    in = g_jpegAligned;
+  }
+  // a JPEG of a camera frame is far smaller than the 2-byte-per-pixel input
+  size_t cap = f.len < 32768 ? 32768 : f.len;
+  uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+  if (!buf) return false;
+  jpeg_enc_handle_t h = nullptr;
+  jpeg_error_t e = jpeg_enc_open(&c, &h);
+  int n = 0;
+  if (e == JPEG_ERR_OK) {
+    e = jpeg_enc_process(h, in, (int)f.len, buf, (int)cap, &n);
+    jpeg_enc_close(h);
+  }
+  if (e != JPEG_ERR_OK || n <= 0) {
+    Serial.printf("jpeg: %dx%d encode failed (%d)\n", c.width, c.height, (int)e);
+    free(buf);
+    return false;
+  }
+  uint8_t *fit = static_cast<uint8_t *>(heap_caps_realloc(buf, (size_t)n, MALLOC_CAP_SPIRAM));
+  out = fit ? fit : buf;
+  outLen = (size_t)n;
+  return true;
+}
+
 void encTask(void *) {
   Res cur = Res::Qvga; // cameraInit starts the sensor at 320x240
   bool vflip = false, mirror = false;
@@ -484,7 +535,8 @@ void encTask(void *) {
     camera_fb_t half;
     camera_fb_t *src = fb;
     if (ok && outRes != cur) { // 160x120 from a 320x240 frame
-      if (!halfBuf) halfBuf = static_cast<uint8_t *>(heap_caps_malloc(rawFrameLen(outRes), MALLOC_CAP_SPIRAM));
+      if (!halfBuf) // 16-byte aligned for the JPEG encoder
+        halfBuf = static_cast<uint8_t *>(heap_caps_aligned_alloc(16, rawFrameLen(outRes), MALLOC_CAP_SPIRAM));
       ok = halfBuf != nullptr;
       if (ok) {
         if (g_yuv) oslogic::halveYuyv(fb->buf, resWidth(cur), resHeight(cur), halfBuf);
@@ -505,7 +557,7 @@ void encTask(void *) {
         len = src->len;
       }
     } else if (ok) {
-      ok = frame2jpg(src, j.quality, &out, &len);
+      ok = encodeJpeg(*src, g_yuv, j.quality, out, len);
     }
     if (!j.snapshot) {
       uint32_t done = millis();
