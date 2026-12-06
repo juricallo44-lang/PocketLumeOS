@@ -24,3 +24,4 @@
 #include "os_logic/touchcal.h"
 #include "os_logic/weather.h"
 #include "os_logic/spectrum.h"
+#include "os_logic/lrc.h"
