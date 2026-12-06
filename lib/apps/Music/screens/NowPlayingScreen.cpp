@@ -10,6 +10,7 @@
 #include "MediaSession.h"
 #include "Music/MusicPlayer.h"
 #include "Music/MusicStyle.h"
+#include "Music/RadioStore.h"
 #include "MusicScreen.h"
 #include "RadioStream.h"
 #include "Settings.h"
@@ -206,7 +207,6 @@ private:
       setHidden(seek_.row, radio);
       setHidden(buf_, !radio);
       setHidden(lyricsBtn_, radio);
-      setHidden(heart_, radio); // station favourites live on the Radio screen
       if (coverChanged) MusicWorker::show(cover_, radio ? -1 : cur, ArtSize::Cover);
       paintFav();
     }
@@ -241,14 +241,21 @@ private:
 
   void paintFav() {
     const MusicLib::Track *t = MusicLib::track(cur_);
-    bool on = t && t->fav;
+    const oslogic::Station *st = MusicPlayer::currentStation();
+    bool on = radio_ ? st && st->fav : t && t->fav;
     MStyle::setIcon(heart_, on ? IconId::HeartFilled : IconId::Heart);
     MStyle::setActive(heart_, on);
   }
 
   void toggleFav() {
+    if (radio_) { // heart = save the station (favourites are pinned on the Radio screen)
+      const oslogic::Station *st = MusicPlayer::currentStation();
+      if (st) RadioStore::setFav(MusicPlayer::station(), !st->fav);
+      paintFav();
+      return;
+    }
     const MusicLib::Track *t = MusicLib::track(cur_);
-    if (!t || radio_) return;
+    if (!t) return;
     MusicLib::setFav(cur_, !t->fav);
     paintFav();
   }

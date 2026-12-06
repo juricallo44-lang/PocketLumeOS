@@ -9,6 +9,7 @@
 #include "MediaSession.h"
 #include "MusicLibrary.h"
 #include "MusicPlayer.h"
+#include "RadioStore.h"
 #include "MusicStyle.h"
 #include "MusicWorker.h"
 #include "RadioStream.h"
@@ -30,6 +31,7 @@ public:
   void onCreate(lv_obj_t *root, const Intent &in) override {
     root_ = root;
     MusicPlayer::begin();
+    RadioStore::begin();
     MusicWorker::begin();
     MStyle::begin();
     stack_[0] = screenArgs(ScreenId::Home);

@@ -5,6 +5,7 @@ MusicScreen *newHomeScreen();
 MusicScreen *newRecorderScreen();
 MusicScreen *newChiptuneScreen();
 MusicScreen *newNowPlayingScreen();
+MusicScreen *newRadioScreen();
 MusicScreen *newLibraryScreen();
 MusicScreen *newTrackListScreen();
 MusicScreen *newGroupScreen();
@@ -24,6 +25,7 @@ MusicScreen *createScreen(ScreenId id) {
   case ScreenId::Recorder: return newRecorderScreen();
   case ScreenId::Chiptune: return newChiptuneScreen();
   case ScreenId::NowPlaying: return newNowPlayingScreen();
+  case ScreenId::Radio: return newRadioScreen();
   case ScreenId::Library: return newLibraryScreen();
   case ScreenId::Tracks: return newTrackListScreen();
   case ScreenId::Groups: return newGroupScreen();

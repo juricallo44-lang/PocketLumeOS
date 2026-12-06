@@ -66,5 +66,6 @@ bool playStation(int index); // false when there is no such station
 bool radio();                // the radio is the current source
 int station();               // -1 when not radio
 const oslogic::Station *currentStation(); // the playing station, nullptr when not radio
+void stationMoved(int index);             // the list changed: the playing station is now at index (-1 = gone: stop)
 
 } // namespace MusicPlayer
