@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "EventBus.h"
+#include "Widgets.h"
 #include "Music/MusicLibrary.h"
 #include "Music/MusicWorker.h"
 
@@ -90,4 +91,19 @@ SeekBar seekBar(lv_obj_t *parent, bool remaining);
 void updateSeek(SeekBar &s); // skipped while the knob is held
 
 void openNowPlaying(MusicNav &nav);
+
+// The song menu (Play next, Add to queue / Up Next, Add to playlist, File info,
+// Edit tags for MP3, Sleep timer, Go to album, Go to artist). playlist >= 0
+// also offers "Remove from playlist" (entry pos); changed runs after a removal.
+void trackMenu(int trackId, MusicNav &nav, bool nowPlaying, int playlist = -1, int pos = -1, Ui::Cb changed = nullptr,
+               void *changedUd = nullptr);
+void addToPlaylist(int trackId); // playlists + "New playlist..."
+
+// Spectrum view drawn from AudioService's 32 bands. The screen enables the
+// spectrum (AudioService::spectrumEnable) while it is visible and calls
+// spectrumUpdate about 30 times a second.
+enum class SpecStyle : uint8_t { Bars, Mirror, Circle, Wave };
+lv_obj_t *spectrum(lv_obj_t *parent, SpecStyle style, lv_color_t color);
+void spectrumSet(lv_obj_t *spec, SpecStyle style, lv_color_t color);
+void spectrumUpdate(lv_obj_t *spec);
 } // namespace MusicUi
