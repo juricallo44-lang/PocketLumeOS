@@ -173,7 +173,7 @@ esp_http_client_handle_t openUrl(const char *url, Headers &h, int &status) {
   for (int r = 0; r <= kMaxRedirects; ++r) {
     memset(&h, 0, sizeof(h));
     if (esp_http_client_open(c, 0) != ESP_OK) break;
-    esp_http_client_fetch_headers(c);
+    if (esp_http_client_fetch_headers(c) < 0) break; // no answer: a network error, tried again
     status = esp_http_client_get_status_code(c);
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
       esp_http_client_set_redirection(c);
@@ -219,12 +219,13 @@ Result connectAndStream(bool &everPlayed, bool &stable) {
       setError("Can't reach the station");
       return Result::Dropped;
     }
-    if (status >= 500) {
+    oslogic::HttpVerdict v = oslogic::httpVerdict(status);
+    if (v == oslogic::HttpVerdict::Retry) {
       closeClient(c);
       setError("The station is not answering");
       return Result::Dropped;
     }
-    if (status != 200) {
+    if (v != oslogic::HttpVerdict::Stream) {
       closeClient(c);
       char msg[48];
       snprintf(msg, sizeof(msg), "Station error (HTTP %d)", status);
@@ -254,14 +255,17 @@ Result connectAndStream(bool &everPlayed, bool &stable) {
     setError(msg);
     return Result::Fatal;
   }
-  if ((AudioService::Codec)s_codec.load() != codec && AudioService::streaming()) AudioService::stop();
+  // another codec: the decoder restarts. stop() is queued to the audio task, so
+  // streaming() can still say true for a moment: the switch itself decides.
+  bool switched = (AudioService::Codec)s_codec.load() != codec && AudioService::streaming();
+  if (switched) AudioService::stop();
   s_codec.store((uint8_t)codec);
   s_bitrate.store(h.br ? h.br * 1000 : 0);
   bump();
   s_icy.begin(h.metaint);
   uint32_t threshold = (h.br ? h.br * 1000 : kDefaultBitrate) / 8 * 2; // 2 s of audio
   if (threshold > kRing / 2) threshold = kRing / 2;
-  bool audioOn = AudioService::streaming();
+  bool audioOn = !switched && AudioService::streaming();
   setState(audioOn ? State::Playing : State::Buffering);
   uint32_t startedAt = 0, connectedAt = millis();
   char title[128];
@@ -294,8 +298,14 @@ Result connectAndStream(bool &everPlayed, bool &stable) {
       State st = (State)s_state.load();
       if (st == State::Playing && f < kChunk) setState(State::Buffering); // the audio task plays silence meanwhile
       else if (st == State::Buffering && f >= threshold) setState(State::Playing);
-      // something else took the speaker (a file, the recorder, a chiptune): the radio stops
+      // something else took the speaker (a file, the recorder, a chiptune): the radio stops;
+      // or the decoder could not start: say so
       if (startedAt && (int32_t)(millis() - startedAt) > (int32_t)kAudioGraceMs && !AudioService::streaming()) {
+        if (AudioService::state() == AudioPlayState::Error) {
+          setError("This stream's format isn't supported");
+          r = Result::Fatal;
+          break;
+        }
         r = Result::Stopped;
         s_cmd.store(kCmdStop, std::memory_order_release);
         break;

@@ -71,27 +71,27 @@ bool radioBusy() {
          st == RadioStream::State::Playing || st == RadioStream::State::Reconnecting;
 }
 
+static_assert((int)RadioStream::State::Idle == (int)oslogic::RadioPhase::Idle &&
+                  (int)RadioStream::State::Connecting == (int)oslogic::RadioPhase::Connecting &&
+                  (int)RadioStream::State::Buffering == (int)oslogic::RadioPhase::Buffering &&
+                  (int)RadioStream::State::Playing == (int)oslogic::RadioPhase::Playing &&
+                  (int)RadioStream::State::Reconnecting == (int)oslogic::RadioPhase::Reconnecting &&
+                  (int)RadioStream::State::Error == (int)oslogic::RadioPhase::Error,
+              "RadioPhase mirrors RadioStream::State");
+
 void publishSession() {
   MediaSession::Info i = {};
   if (s_radio && s_stations && s_station >= 0 && s_station < s_stations->count()) {
     const oslogic::Station &st = s_stations->at(s_station);
-    char title[sizeof(i.title)];
+    char title[sizeof(i.title)] = "", err[64];
     i.source = MediaSession::Source::Radio;
     i.playing = radioBusy();
-    if (RadioStream::title(title, sizeof(title))) {
-      strlcpy(i.title, title, sizeof(i.title));
-      strlcpy(i.sub, st.name, sizeof(i.sub));
-    } else {
-      strlcpy(i.title, st.name, sizeof(i.title));
-      RadioStream::State rs = RadioStream::state();
-      const char *sub = rs == RadioStream::State::Connecting     ? "Connecting..."
-                        : rs == RadioStream::State::Buffering    ? "Buffering..."
-                        : rs == RadioStream::State::Reconnecting ? "Reconnecting..."
-                        : rs == RadioStream::State::Error        ? RadioStream::errorText()
-                        : rs == RadioStream::State::Playing      ? "Live radio"
-                                                                 : "Stopped";
-      strlcpy(i.sub, sub, sizeof(i.sub));
-    }
+    RadioStream::title(title, sizeof(title));
+    strlcpy(err, RadioStream::errorText(), sizeof(err));
+    // the song title only while the stream plays: never a stale one over "Reconnecting..."
+    oslogic::RadioLines l = oslogic::radioLines((oslogic::RadioPhase)RadioStream::state(), title, st.name, err);
+    strlcpy(i.title, l.title, sizeof(i.title));
+    strlcpy(i.sub, l.sub, sizeof(i.sub));
   } else if (s_active) {
     const MusicLib::Track *t = MusicLib::track(s_q.current());
     if (t) {

@@ -212,6 +212,40 @@ static void test_adts_probe() {
   TEST_ASSERT_FALSE(probeAdts(memRead, &j, sizeof(junk), ms, br, h));
 }
 
+static void test_radio_lines() {
+  RadioLines l = radioLines(RadioPhase::Playing, "Song - Band", "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Song - Band", l.title);
+  TEST_ASSERT_EQUAL_STRING("Groove Salad", l.sub);
+  l = radioLines(RadioPhase::Playing, "", "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Groove Salad", l.title);
+  TEST_ASSERT_EQUAL_STRING("Live radio", l.sub);
+  // the old song title never stays up once the stream is gone
+  l = radioLines(RadioPhase::Reconnecting, "Song - Band", "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Groove Salad", l.title);
+  TEST_ASSERT_EQUAL_STRING("Reconnecting...", l.sub);
+  l = radioLines(RadioPhase::Buffering, "Song - Band", "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Buffering...", l.sub);
+  l = radioLines(RadioPhase::Connecting, nullptr, "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Connecting...", l.sub);
+  l = radioLines(RadioPhase::Error, "Song - Band", "Groove Salad", "Wi-Fi is off");
+  TEST_ASSERT_EQUAL_STRING("Groove Salad", l.title);
+  TEST_ASSERT_EQUAL_STRING("Wi-Fi is off", l.sub);
+  l = radioLines(RadioPhase::Idle, "Song - Band", "Groove Salad", "");
+  TEST_ASSERT_EQUAL_STRING("Stopped", l.sub);
+}
+
+static void test_radio_http_verdict() {
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Stream, (int)httpVerdict(200));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Retry, (int)httpVerdict(0)); // headers never arrived
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Retry, (int)httpVerdict(-1));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Retry, (int)httpVerdict(408));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Retry, (int)httpVerdict(429));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Retry, (int)httpVerdict(503));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Fail, (int)httpVerdict(404));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Fail, (int)httpVerdict(403));
+  TEST_ASSERT_EQUAL((int)HttpVerdict::Fail, (int)httpVerdict(204));
+}
+
 void runRadioTests() {
   RUN_TEST(test_icy_no_meta);
   RUN_TEST(test_icy_block);
@@ -227,4 +261,6 @@ void runRadioTests() {
   RUN_TEST(test_stations_move);
   RUN_TEST(test_adts_header);
   RUN_TEST(test_adts_probe);
+  RUN_TEST(test_radio_lines);
+  RUN_TEST(test_radio_http_verdict);
 }

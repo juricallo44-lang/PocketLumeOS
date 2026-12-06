@@ -191,8 +191,9 @@ private:
       lv_label_set_text(title_, i.title);
       char f[40] = "";
       if (radio) {
-        char t[64];
-        lv_label_set_text(sub_, RadioStream::title(t, sizeof(t)) ? t : "Live radio");
+        // a song plays: the station under it; else the station is the title and the state shows below
+        const oslogic::Station *st = MusicPlayer::currentStation();
+        lv_label_set_text(sub_, st && strcmp(i.title, st->name) != 0 ? st->name : "Live radio");
         MusicUi::radioFormat(f, sizeof(f));
         lv_label_set_text(state_, radioState());
       } else {

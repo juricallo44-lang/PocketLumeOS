@@ -98,4 +98,21 @@ bool StationList::move(int from, int to) {
   return true;
 }
 
+RadioLines radioLines(RadioPhase p, const char *streamTitle, const char *station, const char *error) {
+  if (p == RadioPhase::Playing && streamTitle && streamTitle[0]) return {streamTitle, station};
+  const char *sub = p == RadioPhase::Connecting     ? "Connecting..."
+                    : p == RadioPhase::Buffering    ? "Buffering..."
+                    : p == RadioPhase::Reconnecting ? "Reconnecting..."
+                    : p == RadioPhase::Error        ? (error ? error : "")
+                    : p == RadioPhase::Playing      ? "Live radio"
+                                                    : "Stopped";
+  return {station, sub};
+}
+
+HttpVerdict httpVerdict(int status) {
+  if (status == 200) return HttpVerdict::Stream;
+  if (status <= 0 || status == 408 || status == 429 || status >= 500) return HttpVerdict::Retry;
+  return HttpVerdict::Fail;
+}
+
 } // namespace oslogic

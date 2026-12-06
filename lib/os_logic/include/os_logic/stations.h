@@ -16,6 +16,20 @@ struct Station {
 
 bool validStreamUrl(const char *url); // http:// or https://, host present, < 200 chars, no spaces
 
+// What a player shows for a station. The stream's song title only while it
+// plays; otherwise the station name over what is happening ("Reconnecting...").
+enum class RadioPhase : uint8_t { Idle, Connecting, Buffering, Playing, Reconnecting, Error };
+struct RadioLines {
+  const char *title;
+  const char *sub;
+};
+RadioLines radioLines(RadioPhase p, const char *streamTitle, const char *station, const char *error);
+
+// A station's HTTP answer: play it, try again later (no answer, busy, server
+// trouble) or give up with a message.
+enum class HttpVerdict : uint8_t { Stream, Retry, Fail };
+HttpVerdict httpVerdict(int status);
+
 class StationList {
 public:
   int count() const { return n_; }
