@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 struct SysSettings {
-  uint8_t theme = 0;        // 0 Obsidian, 1 Ember, 2 Light
+  uint8_t theme = 0;        // 0 Obsidian, 1 Ember, 2 Light, 3 Neon
   uint8_t bright = 80;      // 5..100
   uint16_t autolock = 60;   // seconds, 0 = never
   char tz[64] = "CET-1CEST,M3.5.0,M10.5.0/3";

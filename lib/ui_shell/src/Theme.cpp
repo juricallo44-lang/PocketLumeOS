@@ -42,6 +42,24 @@ Palette makePalettes(int i) {
     p.hasBorder = true;
     p.dark = false;
     break;
+  case 3: // Neon — violet on near-black (the music redesign's look)
+    p.name = "Neon";
+    p.bg = hex(0x0B0814);
+    p.tile = hex(0x1A1430);
+    p.tileBorder = hex(0x3B2A66);
+    p.accent = hex(0xA855F7);
+    p.text = hex(0xFFFFFF);
+    p.muted = hex(0xB9A8E0);
+    p.divider = hex(0x2A2245);
+    p.pressed = hex(0x2A2048);
+    p.accentPressed = hex(0x8B3FD9);
+    p.ink = hex(0xFFFFFF);
+    p.success = hex(0x5BC88A);
+    p.warning = hex(0xF2C14E);
+    p.error = hex(0xF0605A);
+    p.hasBorder = true;
+    p.dark = true;
+    break;
   default: // Obsidian
     p.name = "Obsidian";
     p.bg = hex(0x0D0E12);

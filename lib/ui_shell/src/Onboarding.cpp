@@ -121,13 +121,17 @@ void themeTapped(lv_event_t *e) {
 void buildLook() {
   heading("Pick a look", "You can change it any time in Settings or the Control Center.", IconId::Colors);
   static const uint32_t kSwatch[Theme::kCount][3] = {
-      {0x0D0E12, 0x1B1E26, 0xFF6B1A}, {0x181818, 0x2C2B2C, 0xFB7040}, {0xF2F3F7, 0xFFFFFF, 0xFF6B1A}};
-  lv_obj_t *row = Ui::row(s_page, 10);
+      {0x0D0E12, 0x1B1E26, 0xFF6B1A},
+      {0x181818, 0x2C2B2C, 0xFB7040},
+      {0xF2F3F7, 0xFFFFFF, 0xFF6B1A},
+      {0x0B0814, 0x1A1430, 0xA855F7}};
+  // four cards across the 280 px page: 4 x 64 + 3 x 8
+  lv_obj_t *row = Ui::row(s_page, 8);
   lv_obj_set_width(row, lv_pct(100));
   for (int i = 0; i < Theme::kCount; ++i) {
     lv_obj_t *c = lv_obj_create(row);
     lv_obj_remove_style_all(c);
-    lv_obj_set_size(c, 88, 120);
+    lv_obj_set_size(c, 64, 104);
     lv_obj_set_style_radius(c, 14, 0);
     lv_obj_set_style_bg_color(c, lv_color_hex(kSwatch[i][0]), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
@@ -137,11 +141,11 @@ void buildLook() {
     for (int k = 0; k < 4; ++k) {
       lv_obj_t *sq = lv_obj_create(c);
       lv_obj_remove_style_all(sq);
-      lv_obj_set_size(sq, 28, 28);
-      lv_obj_set_style_radius(sq, 8, 0);
+      lv_obj_set_size(sq, 20, 20);
+      lv_obj_set_style_radius(sq, 6, 0);
       lv_obj_set_style_bg_color(sq, lv_color_hex(kSwatch[i][(k == 0 || k == 3) ? 2 : 1]), 0);
       lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0);
-      lv_obj_set_pos(sq, 12 + (k % 2) * 36, 12 + (k / 2) * 36);
+      lv_obj_set_pos(sq, 9 + (k % 2) * 26, 10 + (k / 2) * 26);
       lv_obj_clear_flag(sq, LV_OBJ_FLAG_CLICKABLE);
     }
     lv_obj_t *l = lv_label_create(c);

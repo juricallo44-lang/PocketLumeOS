@@ -1,4 +1,4 @@
-// Theme — three runtime-switchable palettes. Every widget uses the shared
+// Theme — four runtime-switchable palettes. Every widget uses the shared
 // lv_style_t objects below; switching mutates them in place and calls
 // lv_obj_report_style_change(NULL), so nothing is rebuilt. Vector icons are
 // A8 masks recoloured by the icon styles, so they follow the theme too.
@@ -26,7 +26,7 @@ struct Palette {
 };
 
 namespace Theme {
-constexpr int kCount = 3;
+constexpr int kCount = 4; // 0 Obsidian, 1 Ember, 2 Light, 3 Neon
 void begin(uint8_t idx);
 void apply(uint8_t idx);       // live switch + persist is the caller's job
 uint8_t current();

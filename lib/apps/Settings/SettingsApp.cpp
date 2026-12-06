@@ -544,8 +544,9 @@ private:
                                 nullptr);
     lv_obj_set_width(dd, lv_pct(100));
     Ui::sectionTitle(body_, "Theme");
-    static const char *const kThemes[] = {"Obsidian", "Ember", "Light"};
-    lv_obj_t *tb = Ui::tabs(body_, kThemes, 3, s.theme,
+    const char *themes[Theme::kCount];
+    for (int i = 0; i < Theme::kCount; ++i) themes[i] = Theme::name(i); // string literals
+    lv_obj_t *tb = Ui::tabs(body_, themes, Theme::kCount, s.theme,
                             [](void *, int i) {
                               Shell::applyTheme((uint8_t)i); // calls onThemeChanged -> rebuild
                             },
