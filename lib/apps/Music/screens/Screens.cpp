@@ -9,6 +9,8 @@ MusicScreen *newLibraryScreen();
 MusicScreen *newTrackListScreen();
 MusicScreen *newGroupScreen();
 MusicScreen *newArtistScreen();
+MusicScreen *newPlaylistsScreen();
+MusicScreen *newQueueScreen();
 
 MusicScreen *createScreen(ScreenId id) {
   switch (id) {
@@ -20,6 +22,8 @@ MusicScreen *createScreen(ScreenId id) {
   case ScreenId::Tracks: return newTrackListScreen();
   case ScreenId::Groups: return newGroupScreen();
   case ScreenId::Artist: return newArtistScreen();
+  case ScreenId::Playlists: return newPlaylistsScreen();
+  case ScreenId::Queue: return newQueueScreen();
   default: return nullptr;
   }
 }
