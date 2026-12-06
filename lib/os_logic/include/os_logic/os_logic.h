@@ -25,3 +25,4 @@
 #include "os_logic/weather.h"
 #include "os_logic/spectrum.h"
 #include "os_logic/lrc.h"
+#include "os_logic/icy.h"

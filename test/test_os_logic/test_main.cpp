@@ -716,6 +716,7 @@ void runAviTests(); // test_avi.cpp
 void runPixelTests(); // test_pixels.cpp
 void runSpectrumTests(); // test_spectrum.cpp
 void runLrcTests(); // test_lrc.cpp
+void runRadioTests(); // test_radio.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -757,6 +758,7 @@ static int runAll() {
   runPixelTests();
   runSpectrumTests();
   runLrcTests();
+  runRadioTests();
   return UNITY_END();
 }
 
