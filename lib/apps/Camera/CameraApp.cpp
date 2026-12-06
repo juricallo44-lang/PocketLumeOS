@@ -153,8 +153,8 @@ private:
   CameraLink::NodeInfo nodes_[CameraLink::kMaxNodes] = {};
   int nodeN_ = 0, nodeSel_ = -1;
   Ctx nctx_[CameraLink::kMaxNodes] = {};
-  char opt_[3][48] = {};
-  const char *optPtr_[3] = {};
+  char opt_[4][48] = {};
+  const char *optPtr_[4] = {};
 
   void handleIntent(const Intent &in) {
     if (!intentIs(in, "mecard") || !in.str[0]) return;
@@ -555,8 +555,9 @@ private:
     if (live) {
       lv_obj_add_flag(stateLbl_, LV_OBJ_FLAG_HIDDEN);
       CameraLink::Stats s = CameraLink::stats();
-      char info[64];
-      snprintf(info, sizeof(info), "%s  %.1f fps  %d dBm", name, (double)s.fps, (int)s.rssi);
+      char info[96];
+      snprintf(info, sizeof(info), "%s  %.1f fps  %u kB/s  %u Mb/s  %d dBm", name, (double)s.fps,
+               (unsigned)(s.kbps / 8), (unsigned)s.rateMbps, (int)s.rssi);
       lv_label_set_text(infoLbl_, info);
       lv_obj_clear_flag(infoLbl_, LV_OBJ_FLAG_HIDDEN);
     } else {
@@ -825,22 +826,24 @@ private:
 
   // ---- options
   void showOptions() {
-    bool vf = false, mi = false;
-    CameraLink::flip(vf, mi);
-    bool small = CameraLink::qqvga();
-    snprintf(opt_[0], sizeof(opt_[0]), "Size: %s", small ? "160 x 120 (faster)" : "320 x 240");
-    snprintf(opt_[1], sizeof(opt_[1]), "Flip upside down: %s", vf ? "on" : "off");
-    snprintf(opt_[2], sizeof(opt_[2]), "Mirror: %s", mi ? "on" : "off");
-    optPtr_[0] = opt_[0];
-    optPtr_[1] = opt_[1];
-    optPtr_[2] = opt_[2];
-    Ui::actionSheet("Camera options", optPtr_, 3,
+    static const char *const kSizes[] = {"160 x 120 (fastest)", "320 x 240", "640 x 480 (sharpest)"};
+    CameraLink::Options o = CameraLink::options();
+    snprintf(opt_[0], sizeof(opt_[0]), "Size: %s", kSizes[(int)o.liveSize % 3]);
+    snprintf(opt_[1], sizeof(opt_[1]), "Flip upside down: %s", o.vflip ? "on" : "off");
+    snprintf(opt_[2], sizeof(opt_[2]), "Mirror: %s", o.mirror ? "on" : "off");
+    strlcpy(opt_[3], "All camera settings", sizeof(opt_[3]));
+    for (int i = 0; i < 4; ++i) optPtr_[i] = opt_[i];
+    Ui::actionSheet("Camera options", optPtr_, 4,
                     [](void *, int pick) {
-                      bool v = false, m = false;
-                      CameraLink::flip(v, m);
-                      if (pick == 0) CameraLink::setResolution(!CameraLink::qqvga());
-                      else if (pick == 1) CameraLink::setFlip(!v, m);
-                      else if (pick == 2) CameraLink::setFlip(v, !m);
+                      CameraLink::Options c = CameraLink::options();
+                      if (pick == 0) c.liveSize = (CameraLink::Size)(((int)c.liveSize + 1) % 3);
+                      else if (pick == 1) c.vflip = !c.vflip;
+                      else if (pick == 2) c.mirror = !c.mirror;
+                      else if (pick == 3) {
+                        AppManager::launch(AppId::Settings, makeIntent("page", "camera"));
+                        return;
+                      } else return;
+                      CameraLink::setOptions(c);
                     },
                     this);
   }

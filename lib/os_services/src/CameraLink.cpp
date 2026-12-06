@@ -14,6 +14,11 @@
 // TJpgDec, but at link time its jd_prepare/jd_decomp resolve to LVGL's newer
 // copy, whose JDEC layout differs, and the first decode crashes.
 #include "src/extra/libs/sjpg/tjpgd.h"
+// LVGL's bundled lodepng (compiled as C, encoder included) writes lossless photos.
+#define LODEPNG_NO_COMPILE_CPP
+extern "C" {
+#include "src/extra/libs/png/lodepng.h"
+}
 
 #include "CamCrypto.h"
 #include "EspNowHub.h"
@@ -24,10 +29,12 @@
 #include "SystemState.h"
 #include "os_logic/avi.h"
 #include "os_logic/camproto.h"
+#include "os_logic/pixels.h"
 #include "os_logic/qr.h"
 
 using namespace oslogic::cam;
 using CameraLink::NodeInfo;
+using CameraLink::Options;
 using CameraLink::State;
 
 namespace {
@@ -42,10 +49,15 @@ constexpr int kPairTries = 8;
 constexpr uint32_t kStallMs = 150;       // a stream frame with no chunk for this long is dropped
 constexpr uint32_t kResendGapMs = 300;   // snapshot: ask for missing chunks this often
 constexpr uint32_t kSnapTimeoutMs = 12000;
+constexpr uint32_t kRawSnapTimeoutMs = 45000; // a raw 640x480 frame is 614 KB
 constexpr uint32_t kFrameStaleMs = 3000; // "Connected" needs a frame in the last 3 s
-constexpr uint8_t kStreamQuality = 0;    // 0 = the node's default
+constexpr uint8_t kQualities[] = {40, 60, 80, 95}; // CameraLink::Quality
 constexpr int kRxDepth = 48;
 constexpr size_t kJpegWork = 4096;       // TJpgDec work area (JD_FASTDECODE 0 needs about 3.1 KB)
+constexpr size_t kDecodeCap = 256 * 1024; // largest stream frame the decoder takes (a 640x480 JPEG is far smaller)
+
+Res resOf(CameraLink::Size s) { return s == CameraLink::Size::Small ? Res::Qqvga : s == CameraLink::Size::Large ? Res::Vga : Res::Qvga; }
+uint8_t qualityOf(CameraLink::Quality q) { return kQualities[(uint8_t)q < sizeof(kQualities) ? (uint8_t)q : 2]; }
 const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 struct Stored {
@@ -69,23 +81,24 @@ struct Node {
   uint32_t lastHere;
   uint32_t lastBeat;
   // from its heartbeats
-  uint8_t state, fps, quality, res, flags;
+  uint8_t state, fps, quality, res, flags, rate;
 };
 
 struct Rx {
   uint8_t mac[6];
   uint8_t unicast;
   int8_t rssi;
-  uint8_t len;
+  uint16_t len;
   uint8_t data[kEspNowMax];
 };
 
-enum class Op : uint8_t { View, Res, Flip, Qr, Snap, Rec, Connect, PairReply, Forget, Rename };
+enum class Op : uint8_t { View, Opts, Qr, Snap, Rec, Connect, PairReply, Forget, Rename };
 struct UiCmd {
   Op op;
   uint8_t mac[6];
   uint8_t a, b;
   char text[kNameLen + 1];
+  Options opts;
 };
 
 // ---- shared with the UI (s_mx)
@@ -99,7 +112,7 @@ bool s_havePref = false;
 int s_active = -1; // node index the viewfinder uses
 std::atomic<uint8_t> s_state{(uint8_t)State::Idle};
 CameraLink::Stats s_stats = {};
-bool s_vflip = false, s_mirror = false, s_qqvga = false;
+Options s_opts; // written by the camera task (and begin) under s_mx
 
 // ---- task only
 QueueHandle_t s_rx = nullptr;
@@ -108,13 +121,14 @@ uint8_t s_mac[6] = {0};
 bool s_ok = false;
 bool s_viewing = false;
 uint32_t s_viewStart = 0;
-bool s_qr = false;
+Options s_applied; // the options the node was last told
+std::atomic<bool> s_qr{false};
 bool s_streamOn = false; // the active node accepted Start
 bool s_busy = false;
 uint32_t s_lastStartTx = 0;
 uint16_t s_seq = 0;
 uint16_t s_startSeq = 0, s_snapSeq = 0;
-uint32_t s_lastFrameAt = 0;
+std::atomic<uint32_t> s_lastFrameAt{0};
 
 struct Pairing {
   bool active = false;
@@ -134,10 +148,23 @@ uint32_t s_lastResendAt = 0;
 uint16_t *s_fb[2] = {nullptr, nullptr};
 std::atomic<int> s_shown{0};
 std::atomic<bool> s_uiPending{false};
-uint8_t *s_jpegWork = nullptr;
-uint32_t s_framesShown = 0, s_fpsWindowStart = 0, s_dropped = 0;
+uint8_t *s_jpegWork = nullptr; // camera task (snapshot thumbnails)
+std::atomic<uint32_t> s_framesShown{0}, s_dropped{0};
+uint32_t s_fpsWindowStart = 0, s_rxBytes = 0;
 bool s_snapPending = false;
-uint32_t s_snapStarted = 0;
+uint32_t s_snapStarted = 0, s_snapTimeout = kSnapTimeoutMs;
+
+// decoder task: one stream frame at a time, copied out of the assembler
+TaskHandle_t s_decTask = nullptr;
+uint8_t *s_decBuf = nullptr;
+uint8_t *s_decWork = nullptr;
+size_t s_decLen = 0;
+uint8_t s_decScale = 0;
+std::atomic<bool> s_decBusy{false};
+std::atomic<uint32_t> s_decMs{0};
+
+// lossless photo being encoded and saved
+std::atomic<bool> s_saving{false};
 
 // QR
 uint8_t *s_gray = nullptr;
@@ -190,9 +217,37 @@ void loadTrusted() {
     t.alias[kNameLen] = 0;
   }
   s_havePref = Settings::getBlob(kNs, "pref", s_pref, 6) == 6 && trustedIndex(s_pref) >= 0;
-  s_vflip = Settings::getInt(kNs, "vflip", 0) != 0;
-  s_mirror = Settings::getInt(kNs, "mirror", 0) != 0;
-  s_qqvga = Settings::getInt(kNs, "qqvga", 0) != 0;
+  Options o;
+  auto pick = [](const char *key, int def, int count) {
+    int v = Settings::getInt(kNs, key, def);
+    return (uint8_t)(v >= 0 && v < count ? v : def);
+  };
+  // "qqvga" is the 160x120 switch of earlier versions
+  o.liveSize = (CameraLink::Size)pick("live", Settings::getInt(kNs, "qqvga", 0) ? 0 : 1, 3);
+  o.liveQuality = (CameraLink::Quality)pick("lq", (int)CameraLink::Quality::High, 4);
+  o.photoSize = (CameraLink::Size)pick("psize", (int)CameraLink::Size::Large, 3);
+  o.photoFormat = (CameraLink::PhotoFormat)pick("pfmt", 0, 2);
+  o.radio = (CameraLink::Radio)pick("radio", 0, kRadioModeCount);
+  o.vflip = Settings::getInt(kNs, "vflip", 0) != 0;
+  o.mirror = Settings::getInt(kNs, "mirror", 0) != 0;
+  s_opts = o;
+}
+
+void saveOptions(const Options &o) {
+  Settings::setInt(kNs, "live", (int)o.liveSize);
+  Settings::setInt(kNs, "lq", (int)o.liveQuality);
+  Settings::setInt(kNs, "psize", (int)o.photoSize);
+  Settings::setInt(kNs, "pfmt", (int)o.photoFormat);
+  Settings::setInt(kNs, "radio", (int)o.radio);
+  Settings::setInt(kNs, "vflip", o.vflip);
+  Settings::setInt(kNs, "mirror", o.mirror);
+}
+
+Options optionsCopy() {
+  lock();
+  Options o = s_opts;
+  unlock();
+  return o;
 }
 
 const char *displayName(const uint8_t *mac, const char *fallback) {
@@ -242,7 +297,7 @@ void sendBeat(Node &n, uint32_t now) {
   Beat b{};
   b.state = (s_viewing && s_active >= 0 && &s_nodes[s_active] == &n) ? 1 : 0;
   b.channel = homeChannel();
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   size_t len = encodeBeat(b, pkt, sizeof(pkt));
   if (len) esp_now_send(n.mac, pkt, len); // an encrypted peer
   n.lastBeat = now;
@@ -251,7 +306,7 @@ void sendBeat(Node &n, uint32_t now) {
 void sendCmd(const uint8_t *mac, CmdId id, uint8_t a0, uint8_t a1, uint16_t *seqOut = nullptr) {
   Cmd c{++s_seq, (uint8_t)id, a0, a1};
   if (seqOut) *seqOut = c.seq;
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   size_t len = encodeCmd(c, pkt, sizeof(pkt));
   if (len) esp_now_send(mac, pkt, len);
 }
@@ -263,7 +318,7 @@ void sendHere(const Node &n) {
   myNick(h.nick);
   h.channel = homeChannel();
   h.trusted = trustedIndex(n.mac) >= 0 ? 1 : 0;
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   size_t len = encodeHere(h, pkt, sizeof(pkt));
   if (len) EspNowHub::send(kBcast, pkt, len);
 }
@@ -271,7 +326,7 @@ void sendHere(const Node &n) {
 void sendFrameAck(const uint8_t *mac, uint16_t id, bool ok, bool slow, uint32_t busyMs) {
   FrameAck a{id, (uint8_t)(ok ? 1 : 0), (uint8_t)(slow ? AckHint::SlowDown : AckHint::None),
              (uint16_t)(busyMs > 0xFFFF ? 0xFFFF : busyMs)};
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   size_t len = encodeFrameAck(a, pkt, sizeof(pkt));
   if (len) esp_now_send(mac, pkt, len);
 }
@@ -282,7 +337,7 @@ void sendPairReq() {
   memcpy(p.mac, s_mac, 6);
   myNick(p.nick);
   memcpy(p.pub, s_pair.pub, kPubLen);
-  uint8_t pkt[kEspNowMax];
+  uint8_t pkt[kCtrlMax];
   size_t len = encodePairReq(p, pkt, sizeof(pkt));
   if (len) EspNowHub::send(kBcast, pkt, len);
   s_pair.lastTx = millis();
@@ -489,9 +544,8 @@ void recFrame(const uint8_t *jpg, size_t len, uint8_t res, uint32_t now) {
   oslogic::AviInfo &in = s_rec.info;
   if (!in.frames) {
     s_rec.res = res;
-    bool small = res == (uint8_t)Res::Qqvga;
-    in.width = small ? 160 : 320;
-    in.height = small ? 120 : 240;
+    in.width = (uint16_t)resWidth((Res)res);
+    in.height = (uint16_t)resHeight((Res)res);
     s_rec.firstMs = now;
   } else if (res != s_rec.res) {
     recStop(now, nullptr); // one clip has one picture size
@@ -575,11 +629,12 @@ int jpegOut(JDEC *jd, void *bitmap, JRECT *r) {
 
 // Decodes a baseline JPEG to RGB565 (high byte first) at 1/2^scale size
 // (scale 0..3). w and h are the output size.
-bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, uint8_t scale, int &w, int &h) {
-  if (!jpg || len < 4 || scale > 3) return false;
+// work: a kJpegWork area that only this caller uses.
+bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, uint8_t scale, uint8_t *work, int &w, int &h) {
+  if (!jpg || len < 4 || scale > 3 || !work) return false;
   JDEC jd;
   JpegIo io{jpg, len, 0, out, 0, 0};
-  if (jd_prepare(&jd, jpegIn, s_jpegWork, kJpegWork, &io) != JDR_OK) return false;
+  if (jd_prepare(&jd, jpegIn, work, kJpegWork, &io) != JDR_OK) return false;
   io.w = (jd.width + (1 << scale) - 1) >> scale;
   io.h = (jd.height + (1 << scale) - 1) >> scale;
   if (io.w <= 0 || io.h <= 0 || (size_t)io.w * (size_t)io.h * 2 > cap) return false;
@@ -612,30 +667,52 @@ void scanQr(const uint16_t *px, int w, int h, uint32_t now) {
   if (ev.payload) EventBus::postUi(ev);
 }
 
-void showFrame(const Node &n, uint32_t now) {
-  uint32_t t0 = millis();
-  bool slow = false, shown = false;
-  if (!s_uiPending) {
-    int idx = 1 - s_shown;
-    int w = 0, h = 0;
-    if (decodeTo(s_asm.data(), s_asm.length(), reinterpret_cast<uint8_t *>(s_fb[idx]),
-                 (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, 0, w, h)) {
-      s_uiPending = true;
-      if (EventBus::postUi(EventType::CamFrame, idx, w | h << 16)) {
-        shown = true;
-        ++s_framesShown;
-        s_lastFrameAt = now;
-        if (s_qr && (++s_qrFrame % 3) == 0) scanQr(s_fb[idx], w, h, now);
-      } else {
-        s_uiPending = false;
+// Decoder task: decodes the frame queueFrame copied into s_decBuf into the
+// screen buffer the UI is not showing, and scans it for QR codes.
+void decodeTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    uint32_t t0 = millis();
+    bool shown = false;
+    if (!s_uiPending) { // otherwise the UI has not drawn the previous frame yet
+      int idx = 1 - s_shown;
+      int w = 0, h = 0;
+      if (decodeTo(s_decBuf, s_decLen, reinterpret_cast<uint8_t *>(s_fb[idx]),
+                   (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, s_decScale, s_decWork, w, h)) {
+        s_uiPending = true;
+        if (EventBus::postUi(EventType::CamFrame, idx, w | h << 16)) {
+          shown = true;
+          ++s_framesShown;
+          if (s_qr && (++s_qrFrame % 3) == 0) scanQr(s_fb[idx], w, h, millis());
+        } else {
+          s_uiPending = false;
+        }
       }
     }
-  } else {
-    slow = true; // the UI has not drawn the previous frame yet
+    if (!shown) ++s_dropped;
+    s_decMs = millis() - t0;
+    s_decBusy = false;
   }
-  if (!shown) ++s_dropped;
-  uint32_t busy = millis() - t0;
-  sendFrameAck(n.mac, s_asm.frameId(), shown, slow || busy > 90, busy);
+}
+
+// A stream frame is complete: hand it to the decoder if it is free and ack at
+// once, so the node sends the next frame while this one is decoded. A frame
+// the decoder has no time for is still recorded; the slow-down hint asks the
+// node for fewer frames only when nothing is recording them.
+void queueFrame(const Node &n, uint32_t now) {
+  bool queued = false;
+  if (!s_decBusy && s_decTask && s_asm.length() <= kDecodeCap) {
+    memcpy(s_decBuf, s_asm.data(), s_asm.length());
+    s_decLen = s_asm.length();
+    s_decScale = s_asm.res() == (uint8_t)Res::Vga ? 1 : 0; // 640x480 is shown at 320x240
+    s_decBusy = true;
+    xTaskNotifyGive(s_decTask);
+    queued = true;
+  } else {
+    ++s_dropped;
+  }
+  s_lastFrameAt = now;
+  sendFrameAck(n.mac, s_asm.frameId(), true, !queued && !s_rec.f, s_decMs);
 }
 
 void saveSnapshot(const uint8_t *jpg, size_t len) {
@@ -659,8 +736,9 @@ void saveSnapshot(const uint8_t *jpg, size_t len) {
     return;
   }
   int w = 0, h = 0;
-  uint8_t sc = s_asm.res() == (uint8_t)Res::Qqvga ? 1 : 2; // 80x60 thumbnail
-  if (decodeTo(jpg, len, reinterpret_cast<uint8_t *>(snap->px), sizeof(snap->px), sc, w, h)) {
+  uint8_t res = s_asm.res();
+  uint8_t sc = res == (uint8_t)Res::Qqvga ? 1 : res == (uint8_t)Res::Vga ? 3 : 2; // 80x60 thumbnail
+  if (decodeTo(jpg, len, reinterpret_cast<uint8_t *>(snap->px), sizeof(snap->px), sc, s_jpegWork, w, h)) {
     snap->w = (uint16_t)w;
     snap->h = (uint16_t)h;
   }
@@ -672,6 +750,103 @@ void saveSnapshot(const uint8_t *jpg, size_t len) {
   EventBus::postUi(ev);
 }
 
+// ------------------------------------------------------------ lossless photos
+struct RawJob {
+  uint8_t *px;  // the sensor's pixels (2 bytes each)
+  uint8_t res;  // Res
+  bool yuv;     // YUV 4:2:2, else RGB565 high byte first
+};
+
+void rawFailed(const char *why) {
+  Log::printf("camera: lossless photo failed: %s\n", why);
+  EventBus::postUi(EventType::CamSnapshot, 0);
+}
+
+// Worker task: RGB888, PNG (lodepng), file, thumbnail. Seconds of work, so it
+// runs apart from the camera task and the stream goes on meanwhile.
+void rawSaveTask(void *arg) {
+  RawJob *job = static_cast<RawJob *>(arg);
+  uint32_t t0 = millis();
+  int w = resWidth((Res)job->res), h = resHeight((Res)job->res);
+  auto *rgb = static_cast<uint8_t *>(heap_caps_malloc((size_t)w * h * 3, MALLOC_CAP_SPIRAM));
+  auto *snap = static_cast<CameraLink::Snapshot *>(EventBus::alloc(sizeof(CameraLink::Snapshot)));
+  unsigned char *png = nullptr;
+  size_t pngLen = 0;
+  bool ok = rgb && snap;
+  if (ok) {
+    if (job->yuv) oslogic::yuyvToRgb888(job->px, w, h, rgb);
+    else oslogic::rgb565beToRgb888(job->px, w, h, rgb);
+    heap_caps_free(job->px);
+    job->px = nullptr;
+    LodePNGState st;
+    lodepng_state_init(&st);
+    st.info_raw.colortype = LCT_RGB;
+    st.info_raw.bitdepth = 8;
+    st.info_png.color.colortype = LCT_RGB;
+    st.info_png.color.bitdepth = 8;
+    st.encoder.auto_convert = 0;
+    st.encoder.zlibsettings.lazymatching = 0; // a little larger, noticeably faster
+    unsigned err = lodepng_encode(&png, &pngLen, rgb, (unsigned)w, (unsigned)h, &st);
+    lodepng_state_cleanup(&st);
+    ok = err == 0 && png && pngLen;
+    if (!ok) Log::printf("camera: PNG encoder: %s\n", lodepng_error_text(err));
+  }
+  if (ok) {
+    const char *dir = Storage::sdMounted() ? SD_ROOT "/photos" : FS_ROOT "/photos";
+    Storage::mkdirs(dir);
+    char name[40];
+    time_t t = time(nullptr);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    if (tmv.tm_year >= 120) strftime(name, sizeof(name), "cam_%Y%m%d_%H%M%S.png", &tmv);
+    else snprintf(name, sizeof(name), "cam_%lu.png", (unsigned long)millis());
+    Storage::joinPath(snap->path, sizeof(snap->path), dir, name);
+    ok = Storage::writeAtomic(snap->path, png, pngLen);
+  }
+  if (ok) {
+    int f = w / CameraLink::kThumbW;
+    oslogic::rgb888Thumb(rgb, w, h, f, reinterpret_cast<uint8_t *>(snap->px));
+    snap->w = (uint16_t)(w / f);
+    snap->h = (uint16_t)(h / f);
+    Log::printf("camera: lossless photo %s (%dx%d, %u bytes, %lu ms)\n", snap->path, w, h, (unsigned)pngLen,
+                (unsigned long)(millis() - t0));
+    UiEvent ev;
+    ev.type = EventType::CamSnapshot;
+    ev.i0 = 1;
+    ev.payload = snap;
+    EventBus::postUi(ev);
+  } else {
+    heap_caps_free(snap);
+    rawFailed(rgb ? "not saved (SD card full or missing?)" : "not enough memory");
+  }
+  if (png) lv_mem_free(png); // lodepng allocates with lv_mem_alloc
+  heap_caps_free(rgb);
+  heap_caps_free(job->px);
+  heap_caps_free(job);
+  s_saving = false;
+  vTaskDelete(nullptr);
+}
+
+void saveRaw(const uint8_t *px, size_t len, uint8_t res, bool yuv) {
+  if (!validRes(res) || len != rawFrameLen((Res)res)) return rawFailed("unexpected frame size");
+  auto *job = static_cast<RawJob *>(heap_caps_malloc(sizeof(RawJob), MALLOC_CAP_SPIRAM));
+  uint8_t *copy = static_cast<uint8_t *>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM));
+  if (!job || !copy) {
+    heap_caps_free(job);
+    heap_caps_free(copy);
+    return rawFailed("not enough memory");
+  }
+  memcpy(copy, px, len);
+  *job = RawJob{copy, res, yuv};
+  s_saving = true;
+  if (xTaskCreatePinnedToCore(rawSaveTask, "campng", 12 * 1024, job, 1, nullptr, 1) != pdPASS) {
+    s_saving = false;
+    heap_caps_free(copy);
+    heap_caps_free(job);
+    rawFailed("no task");
+  }
+}
+
 void onChunk(Node &n, const uint8_t *data, size_t len, uint32_t now) {
   ChunkHdr h;
   const uint8_t *payload = nullptr;
@@ -679,14 +854,18 @@ void onChunk(Node &n, const uint8_t *data, size_t len, uint32_t now) {
   if (decodeChunk(data, len, h, payload, pn) != Decode::Ok) return;
   s_lastChunkAt = now;
   FrameAssembler::Add r = s_asm.add(h, payload, pn);
+  if (r == FrameAssembler::Add::Accepted || r == FrameAssembler::Add::Complete) s_rxBytes += (uint32_t)pn;
   if (r == FrameAssembler::Add::Complete) {
     if (s_asm.snapshot()) {
       sendFrameAck(n.mac, s_asm.frameId(), true, false, 0);
       s_snapPending = false;
-      saveSnapshot(s_asm.data(), s_asm.length());
+      if (s_asm.flags() & kChunkRaw)
+        saveRaw(s_asm.data(), s_asm.length(), s_asm.res(), (s_asm.flags() & kChunkYuv) != 0);
+      else
+        saveSnapshot(s_asm.data(), s_asm.length());
     } else if (s_viewing) {
       recFrame(s_asm.data(), s_asm.length(), s_asm.res(), now); // every frame, even ones the screen skips
-      showFrame(n, now);
+      queueFrame(n, now);
     }
   } else if (r == FrameAssembler::Add::Corrupt) {
     ++s_dropped;
@@ -705,7 +884,7 @@ void framesTick(uint32_t now) {
         Resend rs{};
         rs.frameId = s_asm.frameId();
         rs.n = (uint8_t)s_asm.missing(rs.idx, kResendMax);
-        uint8_t pkt[kEspNowMax];
+        uint8_t pkt[kCtrlMax];
         size_t len = encodeResend(rs, pkt, sizeof(pkt));
         if (len && rs.n) esp_now_send(n.mac, pkt, len);
         s_lastResendAt = now;
@@ -716,20 +895,24 @@ void framesTick(uint32_t now) {
       s_asm.reset();
     }
   }
-  if (s_snapPending && now - s_snapStarted > kSnapTimeoutMs) {
+  if (s_snapPending && now - s_snapStarted > s_snapTimeout) {
     s_snapPending = false;
     EventBus::postUi(EventType::CamSnapshot, 0);
   }
   if (now - s_fpsWindowStart >= 2000) {
-    float fps = s_framesShown * 1000.0f / (float)(now - s_fpsWindowStart);
+    uint32_t span = now - s_fpsWindowStart;
+    float fps = (float)s_framesShown.exchange(0) * 1000.0f / (float)span;
+    uint32_t kbps = (uint32_t)((uint64_t)s_rxBytes * 8u / span); // bits per ms = kbit/s
+    s_rxBytes = 0;
     lock();
     s_stats.fps = fps;
     s_stats.rssi = n.rssi;
     s_stats.quality = n.quality;
     s_stats.nodeFps = n.fps;
+    s_stats.rateMbps = n.rate;
+    s_stats.kbps = kbps;
     s_stats.dropped = s_dropped;
     unlock();
-    s_framesShown = 0;
     s_fpsWindowStart = now;
   }
 }
@@ -924,6 +1107,7 @@ void handle(const Rx &r, uint32_t now) {
     n.quality = b.quality;
     n.res = b.res;
     n.flags = b.flags;
+    n.rate = b.rate;
     n.channel = b.channel;
     n.busy = (b.flags & 4) != 0;
     if (i == s_active) {
@@ -944,6 +1128,7 @@ void handle(const Rx &r, uint32_t now) {
       if (s_streamOn) {
         s_fpsWindowStart = now;
         s_framesShown = 0;
+        s_rxBytes = 0;
       }
     } else if (c.seq == s_snapSeq && c.status != (uint8_t)CmdStatus::Ok && s_snapPending) {
       s_snapPending = false;
@@ -986,8 +1171,10 @@ void linksTick(uint32_t now) {
     uint32_t gap = s_busy ? kBusyRetryMs : kStartRetryMs;
     if (!s_lastStartTx || now - s_lastStartTx >= gap) {
       Node &n = s_nodes[s_active];
-      sendCmd(n.mac, CmdId::SetFlip, (uint8_t)((s_vflip ? 1 : 0) | (s_mirror ? 2 : 0)), 0);
-      sendCmd(n.mac, CmdId::Start, (uint8_t)(s_qqvga ? Res::Qqvga : Res::Qvga), kStreamQuality, &s_startSeq);
+      Options o = optionsCopy();
+      sendCmd(n.mac, CmdId::SetFlip, (uint8_t)((o.vflip ? 1 : 0) | (o.mirror ? 2 : 0)), 0);
+      sendCmd(n.mac, CmdId::SetRadio, (uint8_t)o.radio, 0);
+      sendCmd(n.mac, CmdId::Start, (uint8_t)resOf(o.liveSize), qualityOf(o.liveQuality), &s_startSeq);
       s_lastStartTx = now;
     }
   }
@@ -1001,6 +1188,8 @@ void ensureQrBuffers(bool on) {
     if (!s_gray || !s_qrWork) on = false;
   }
   if (!on) {
+    s_qr = false;
+    for (int i = 0; i < 100 && s_decBusy; ++i) vTaskDelay(pdMS_TO_TICKS(5)); // the decoder may be scanning
     heap_caps_free(s_gray);
     heap_caps_free(s_qrWork);
     s_gray = s_qrWork = nullptr;
@@ -1025,36 +1214,48 @@ void handleCmd(const UiCmd &c, uint32_t now) {
       stopStream();
       s_viewing = false;
       ensureQrBuffers(false);
-      s_qr = false;
     }
     break;
-  case Op::Res:
-    s_qqvga = c.a != 0;
-    Settings::setInt(kNs, "qqvga", s_qqvga);
-    if (s_active >= 0 && s_streamOn)
-      sendCmd(s_nodes[s_active].mac, CmdId::SetRes, (uint8_t)(s_qqvga ? Res::Qqvga : Res::Qvga), 0);
+  case Op::Opts: {
+    Options old = s_applied;
+    const Options &o = c.opts;
+    s_applied = o;
+    lock();
+    s_opts = o;
+    unlock();
+    saveOptions(o);
+    if (s_active < 0) break;
+    const uint8_t *mac = s_nodes[s_active].mac;
+    if (o.vflip != old.vflip || o.mirror != old.mirror)
+      sendCmd(mac, CmdId::SetFlip, (uint8_t)((o.vflip ? 1 : 0) | (o.mirror ? 2 : 0)), 0);
+    if (o.radio != old.radio) sendCmd(mac, CmdId::SetRadio, (uint8_t)o.radio, 0);
+    if (s_streamOn && o.liveSize != old.liveSize) sendCmd(mac, CmdId::SetRes, (uint8_t)resOf(o.liveSize), 0);
+    if (s_streamOn && o.liveQuality != old.liveQuality) sendCmd(mac, CmdId::SetQuality, qualityOf(o.liveQuality), 0);
     break;
-  case Op::Flip:
-    s_vflip = (c.a & 1) != 0;
-    s_mirror = (c.a & 2) != 0;
-    Settings::setInt(kNs, "vflip", s_vflip);
-    Settings::setInt(kNs, "mirror", s_mirror);
-    if (s_active >= 0) sendCmd(s_nodes[s_active].mac, CmdId::SetFlip, c.a & 3, 0);
-    break;
-  case Op::Qr:
-    s_qr = c.a != 0 && s_viewing;
-    ensureQrBuffers(s_qr);
+  }
+  case Op::Qr: {
+    bool on = c.a != 0 && s_viewing;
+    if (on) ensureQrBuffers(true);
+    s_qr = on && s_gray && s_qrWork;
+    if (!on) ensureQrBuffers(false);
     s_lastQr[0] = 0;
     break;
-  case Op::Snap:
-    if (s_active < 0 || !s_viewing || s_snapPending) {
+  }
+  case Op::Snap: {
+    if (s_active < 0 || !s_viewing || s_snapPending || s_saving) {
+      if (s_saving) EventBus::toast(ToastKind::Info, "Still saving the last photo");
       EventBus::postUi(EventType::CamSnapshot, 0);
       break;
     }
+    Options o = optionsCopy();
+    bool raw = o.photoFormat == CameraLink::PhotoFormat::Png;
     s_snapPending = true;
     s_snapStarted = now;
-    sendCmd(s_nodes[s_active].mac, CmdId::Snapshot, 0, 0, &s_snapSeq);
+    s_snapTimeout = raw ? kRawSnapTimeoutMs : kSnapTimeoutMs;
+    sendCmd(s_nodes[s_active].mac, CmdId::Snapshot, (uint8_t)resOf(o.photoSize),
+            (uint8_t)(raw ? SnapFormat::Raw : SnapFormat::Jpeg), &s_snapSeq);
     break;
+  }
   case Op::Rec:
     if (c.a) recStart(now);
     else recStop(now, nullptr);
@@ -1088,7 +1289,7 @@ void handleCmd(const UiCmd &c, uint32_t now) {
     if (t < 0) break;
     if (ni >= 0 && ni == s_active) stopStream();
     if (linked) { // tell the node; the peer (and its key) goes once the packet has left
-      uint8_t pkt[kEspNowMax];
+      uint8_t pkt[kCtrlMax];
       size_t len = encodeForget(pkt, sizeof(pkt));
       if (len) esp_now_send(c.mac, pkt, len);
       if (s_dropPeerAt) EspNowHub::removePeer(s_dropPeer);
@@ -1136,7 +1337,7 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
   memcpy(r.mac, info->src_addr, 6);
   r.unicast = info->des_addr && !macEq(info->des_addr, kBcast);
   r.rssi = info->rx_ctrl ? (int8_t)info->rx_ctrl->rssi : (int8_t)-90;
-  r.len = (uint8_t)len;
+  r.len = (uint16_t)len;
   memcpy(r.data, data, (size_t)len);
   xQueueSend(s_rx, &r, 0);
 }
@@ -1166,12 +1367,17 @@ void begin() {
   for (auto &fb : s_fb)
     fb = static_cast<uint16_t *>(heap_caps_calloc((size_t)kFrameW * kFrameH, 2, MALLOC_CAP_SPIRAM));
   s_jpegWork = static_cast<uint8_t *>(heap_caps_malloc(kJpegWork, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-  if (!s_mx || !s_cmd || !s_rx || !s_asmBuf || !s_fb[0] || !s_fb[1] || !s_jpegWork) {
+  s_decWork = static_cast<uint8_t *>(heap_caps_malloc(kJpegWork, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  s_decBuf = static_cast<uint8_t *>(heap_caps_malloc(kDecodeCap, MALLOC_CAP_SPIRAM));
+  if (!s_mx || !s_cmd || !s_rx || !s_asmBuf || !s_fb[0] || !s_fb[1] || !s_jpegWork || !s_decWork || !s_decBuf) {
     Log::printf("camera: not enough memory, camera nodes disabled\n");
     return;
   }
   s_asm.attach(s_asmBuf, kMaxFrameBytes);
   loadTrusted();
+  s_applied = s_opts;
+  // core 1, below the UI: decoding never holds up the radio side on core 0
+  if (xTaskCreatePinnedToCore(decodeTask, "camdec", 6 * 1024, nullptr, 2, &s_decTask, 1) != pdPASS) s_decTask = nullptr;
   if (!EspNowHub::begin() || !EspNowHub::addHandler(kMagic0, kMagic1, &onEspNowRecv, nullptr)) {
     Log::printf("camera: ESP-NOW unavailable\n");
     return;
@@ -1209,14 +1415,22 @@ void task(void *) {
 }
 
 void setViewing(bool on) { postSimple(Op::View, on ? 1 : 0); }
-void setResolution(bool q) {
-  s_qqvga = q;
-  postSimple(Op::Res, q ? 1 : 0);
+
+Options options() {
+  if (!s_mx) return s_opts;
+  return optionsCopy();
 }
-void setFlip(bool vflip, bool mirror) {
-  s_vflip = vflip;
-  s_mirror = mirror;
-  postSimple(Op::Flip, (uint8_t)((vflip ? 1 : 0) | (mirror ? 2 : 0)));
+
+void setOptions(const Options &o) {
+  if (s_mx) { // shown at once by options(); the camera task saves and sends it
+    lock();
+    s_opts = o;
+    unlock();
+  }
+  UiCmd c = {};
+  c.op = Op::Opts;
+  c.opts = o;
+  post(c);
 }
 void setQrScan(bool on) { postSimple(Op::Qr, on ? 1 : 0); }
 void snapshot() { postSimple(Op::Snap, 1); }
@@ -1244,12 +1458,6 @@ Stats stats() {
   return s;
 }
 
-bool flip(bool &vflip, bool &mirror) {
-  vflip = s_vflip;
-  mirror = s_mirror;
-  return true;
-}
-bool qqvga() { return s_qqvga; }
 
 const uint16_t *frameBuffer(int idx) { return (idx == 0 || idx == 1) ? s_fb[idx] : nullptr; }
 

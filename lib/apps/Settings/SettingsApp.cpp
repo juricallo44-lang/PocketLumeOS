@@ -896,12 +896,68 @@ private:
     go(Page::Profile);
   }
 
+  // Picture and radio options; each change is saved and sent to a streaming node at once.
+  using CamEdit = void (*)(CameraLink::Options &, int);
+  CamEdit camEdits_[5] = {};
+  int camEditN_ = 0;
+  void camOption(const char *title, const char *choices, int sel, CamEdit edit) {
+    if (camEditN_ >= 5) return;
+    camEdits_[camEditN_] = edit;
+    Ui::sectionTitle(body_, title);
+    lv_obj_t *dd = Ui::dropdown(body_, choices, sel,
+                                [](void *ud, int i) {
+                                  CameraLink::Options o = CameraLink::options();
+                                  (*static_cast<CamEdit *>(ud))(o, i);
+                                  CameraLink::setOptions(o);
+                                },
+                                &camEdits_[camEditN_]);
+    lv_obj_set_width(dd, lv_pct(100));
+    ++camEditN_;
+  }
+
+  void buildCameraPicture() {
+    camEditN_ = 0;
+    CameraLink::Options o = CameraLink::options();
+    camOption("Live view size", "160 x 120 (fastest)\n320 x 240\n640 x 480 (sharpest)", (int)o.liveSize,
+              [](CameraLink::Options &c, int i) {
+                if (i >= 0 && i < 3) c.liveSize = (CameraLink::Size)i;
+              });
+    camOption("Live view quality", "Low\nMedium\nHigh\nMaximum", (int)o.liveQuality,
+              [](CameraLink::Options &c, int i) {
+                if (i >= 0 && i < 4) c.liveQuality = (CameraLink::Quality)i;
+              });
+    camOption("Photo size", "160 x 120\n320 x 240\n640 x 480", (int)o.photoSize, [](CameraLink::Options &c, int i) {
+      if (i >= 0 && i < 3) c.photoSize = (CameraLink::Size)i;
+    });
+    camOption("Photo format", "JPEG\nLossless PNG (slower)", (int)o.photoFormat, [](CameraLink::Options &c, int i) {
+      if (i >= 0 && i < 2) c.photoFormat = (CameraLink::PhotoFormat)i;
+    });
+    camOption("Radio", "Auto\nLong range\nMaximum speed", (int)o.radio, [](CameraLink::Options &c, int i) {
+      if (i >= 0 && i < 3) c.radio = (CameraLink::Radio)i;
+    });
+    Ui::labelWrap(body_,
+                  "Auto picks the fastest radio rate that gets through. Long range is slow but reaches farthest. "
+                  "Lossless photos are taken at the sensor's own pixels and take a few seconds to arrive.",
+                  Theme::small());
+    Ui::toggleRow(body_, "Flip upside down", o.vflip, [](void *, int on) {
+      CameraLink::Options c = CameraLink::options();
+      c.vflip = on != 0;
+      CameraLink::setOptions(c);
+    }, nullptr);
+    Ui::toggleRow(body_, "Mirror", o.mirror, [](void *, int on) {
+      CameraLink::Options c = CameraLink::options();
+      c.mirror = on != 0;
+      CameraLink::setOptions(c);
+    }, nullptr);
+  }
+
   // ------------------------------------------------------------ Camera nodes
   void buildCamera() {
     Ui::labelWrap(body_,
                   "Camera nodes are ESP32-S3 boards with an OV7670 camera. Pair one from the Camera app, or allow "
                   "it when it asks to connect.",
                   Theme::small());
+    buildCameraPicture();
     CameraLink::NodeInfo all[CameraLink::kMaxNodes];
     int n = CameraLink::nodes(all, CameraLink::kMaxNodes);
     camN_ = 0;

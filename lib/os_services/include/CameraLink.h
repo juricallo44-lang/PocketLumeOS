@@ -3,8 +3,11 @@
 //
 // The task (Core 0) answers node hellos on the radio's current channel (the
 // router's while Wi-Fi is connected: it never changes the channel), pairs
-// nodes (X25519, encrypted ESP-NOW peers), keeps links alive with heartbeats,
-// reassembles frames in PSRAM, decodes them to RGB565 and scans for QR codes.
+// nodes (X25519, encrypted ESP-NOW peers), keeps links alive with heartbeats
+// and reassembles frames in PSRAM. A decoder task (Core 1) turns stream frames
+// into RGB565 for the screen and scans them for QR codes, so the next frame
+// arrives while one is decoded. Lossless photos are encoded to PNG by a short
+// worker task.
 // Results reach the UI as EventBus events (EventType::Cam*). Every function
 // here may be called from any task; commands are queued to the camera task.
 #pragma once
@@ -57,7 +60,24 @@ struct Stats {
   int8_t rssi;      // dBm of the streaming node
   uint8_t quality;  // JPEG quality the node uses
   uint8_t nodeFps;  // frame rate the node aims for
-  uint32_t dropped; // frames lost or corrupt since viewing started
+  uint8_t rateMbps; // radio rate of the stream (0 = unknown)
+  uint32_t kbps;    // picture data received, kbit/s (last 2 s)
+  uint32_t dropped; // frames lost, corrupt or not shown since viewing started
+};
+
+// Picture and radio options, kept in NVS. Sizes: 160x120, 320x240, 640x480.
+enum class Size : uint8_t { Small = 0, Medium = 1, Large = 2 };
+enum class Quality : uint8_t { Low = 0, Medium, High, Max }; // JPEG quality 40 / 60 / 80 / 95
+enum class PhotoFormat : uint8_t { Jpeg = 0, Png = 1 };      // Png: lossless, the sensor's own pixels
+enum class Radio : uint8_t { Auto = 0, LongRange, MaxSpeed }; // see camproto RadioMode
+struct Options {
+  Size liveSize = Size::Medium;
+  Quality liveQuality = Quality::High; // the most the node uses; it lowers it when the link struggles
+  Size photoSize = Size::Large;
+  PhotoFormat photoFormat = PhotoFormat::Jpeg;
+  Radio radio = Radio::Auto;
+  bool vflip = false;
+  bool mirror = false;
 };
 
 void begin();      // after ChatService::begin (shares ESP-NOW through EspNowHub)
@@ -65,10 +85,13 @@ void task(void *); // FreeRTOS entry (Core 0)
 
 // Viewfinder
 void setViewing(bool on);        // Camera app viewfinder visible: find, connect, stream
-void setResolution(bool qqvga);  // 160x120 for more frames per second
-void setFlip(bool vflip, bool mirror);
+Options options();
+void setOptions(const Options &o); // saved, and sent to a streaming node at once
 void setQrScan(bool on);         // decode QR codes from the stream (EventType::CamQr)
-void snapshot();                 // best quality, saved to the photos folder (EventType::CamSnapshot)
+// A photo in the options' size and format, saved to the photos folder
+// (EventType::CamSnapshot). JPEG at quality 95, or a lossless PNG of the
+// sensor's pixels (takes a few seconds to arrive and save).
+void snapshot();
 // Video: every frame as it arrives, MJPEG AVI in /sd/videos (EventType::CamRecord).
 // Stops by itself when the viewfinder closes, the link drops for 5 s, the
 // resolution changes or the file reaches 1 GB.
@@ -78,8 +101,6 @@ uint32_t recordingMs();          // length so far
 State state();
 bool activeName(char out[17]);   // the node the viewfinder uses (alias or name)
 Stats stats();
-bool flip(bool &vflip, bool &mirror);
-bool qqvga();
 
 // Frames: CamFrame names a buffer; it stays valid until frameShown() for a later one.
 const uint16_t *frameBuffer(int idx);
