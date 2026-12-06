@@ -19,14 +19,18 @@ namespace cam {
 
 constexpr uint8_t kMagic0 = 'C';
 constexpr uint8_t kMagic1 = 'M';
-constexpr uint8_t kVersion = 1;
+// Version 2: ESP-NOW v2 packets (up to 1470 bytes, ESP-IDF 5.4 and later on
+// both sides), 640x480 frames and raw (uncompressed) snapshots. Version 1
+// devices and nodes ignore version 2 packets and the other way round.
+constexpr uint8_t kVersion = 2;
 constexpr size_t kHeaderLen = 4;        // magic (2), version, type
-constexpr size_t kEspNowMax = 250;      // ESP-NOW v1 payload limit
+constexpr size_t kEspNowMax = 1470;     // ESP-NOW v2 payload limit (ESP_NOW_MAX_DATA_LEN_V2)
 constexpr size_t kChunkHeaderLen = 16;  // after the common header
-constexpr size_t kChunkPayload = 228;   // 4 + 16 + 228 = 248 <= 250
-constexpr uint16_t kMaxChunks = 512;    // 116 KB per frame at most
+constexpr size_t kChunkPayload = 1450;  // 4 + 16 + 1450 = 1470
+constexpr uint16_t kMaxChunks = 512;    // 742 KB per frame at most: a raw 640x480 frame fits
 constexpr size_t kMaxFrameBytes = (size_t)kMaxChunks * kChunkPayload;
-constexpr size_t kNameLen = 16;         // node name / device nickname, NUL-padded, not terminated
+constexpr size_t kCtrlMax = 512;        // every packet but Chunk fits in this many bytes
+constexpr size_t kNameLen = 16;       // node name / device nickname, NUL-padded, not terminated
 constexpr size_t kKeyLen = 16;          // ESP-NOW LMK
 constexpr size_t kPubLen = 32;          // X25519 public key
 constexpr size_t kTagLen = 8;
@@ -55,12 +59,27 @@ constexpr uint8_t kCapQvga = 1;  // 320x240
 constexpr uint8_t kCapQqvga = 2; // 160x120
 constexpr uint8_t kCapJpeg = 4;
 constexpr uint8_t kCapPairing = 8; // the node accepts new pairings now
+constexpr uint8_t kCapVga = 16;    // 640x480
+constexpr uint8_t kCapRaw = 32;    // raw (lossless) snapshots
 
-enum class Res : uint8_t { Qvga = 0, Qqvga = 1 };
-inline int resWidth(Res r) { return r == Res::Qqvga ? 160 : 320; }
-inline int resHeight(Res r) { return r == Res::Qqvga ? 120 : 240; }
+enum class Res : uint8_t { Qvga = 0, Qqvga = 1, Vga = 2 };
+constexpr uint8_t kResCount = 3;
+inline bool validRes(uint8_t r) { return r < kResCount; }
+inline int resWidth(Res r) { return r == Res::Qqvga ? 160 : r == Res::Vga ? 640 : 320; }
+inline int resHeight(Res r) { return r == Res::Qqvga ? 120 : r == Res::Vga ? 480 : 240; }
 
-enum class CmdId : uint8_t { Start = 1, Stop, SetRes, SetQuality, Snapshot, SetFlip };
+// Radio speed of the node's stream (CmdId::SetRadio). Faster rates reach less far.
+enum class RadioMode : uint8_t {
+  Auto = 0,      // adapts between 1 and 65 Mbit/s to the link
+  LongRange = 1, // always 1 Mbit/s (802.11b), the ESP-NOW default
+  MaxSpeed = 2,  // always 65 Mbit/s (802.11n MCS7)
+};
+constexpr uint8_t kRadioModeCount = 3;
+
+// Snapshot format (Cmd arg1)
+enum class SnapFormat : uint8_t { Jpeg = 0, Raw = 1 };
+
+enum class CmdId : uint8_t { Start = 1, Stop, SetRes, SetQuality, Snapshot, SetFlip, SetRadio };
 enum class CmdStatus : uint8_t { Ok = 0, Busy, Failed, Unknown };
 
 // Beat.state (node side)
@@ -102,12 +121,14 @@ struct Beat {
   uint8_t quality; // node: current JPEG quality
   uint8_t res;     // node: Res
   uint8_t flags;   // node: bit0 vflip, bit1 mirror, bit2 busy with another device
+  uint8_t rate;    // node: radio rate of the stream in Mbit/s (0 = not streaming)
 };
 struct Cmd {
   uint16_t seq;
   uint8_t id;   // CmdId
-  uint8_t arg0; // Start: Res; SetRes: Res; SetQuality: 10..95; SetFlip: bit0 vflip, bit1 mirror
-  uint8_t arg1; // Start: quality (0 = node default)
+  uint8_t arg0; // Start, SetRes, Snapshot: Res; SetQuality: 10..95; SetFlip: bit0 vflip, bit1 mirror;
+                // SetRadio: RadioMode
+  uint8_t arg1; // Start: quality (0 = node default); Snapshot: SnapFormat
 };
 struct CmdReply {
   uint16_t seq;
@@ -118,12 +139,16 @@ struct ChunkHdr {
   uint16_t frameId;
   uint16_t index;
   uint16_t count;
-  uint8_t flags;  // bit0 snapshot, bit1 last chunk sent of a resend round
+  uint8_t flags;  // kChunk* bits
   uint8_t res;    // Res
   uint32_t frameLen;
   uint32_t crc;   // crc32 of the whole frame
 };
 constexpr uint8_t kChunkSnapshot = 1;
+constexpr uint8_t kChunkRaw = 4; // raw sensor pixels (2 bytes each) instead of JPEG
+constexpr uint8_t kChunkYuv = 8; // raw pixels are YUV 4:2:2 (Y0 U Y1 V); otherwise RGB565, high byte first
+// Length of a raw frame of this size.
+inline uint32_t rawFrameLen(Res r) { return (uint32_t)resWidth(r) * (uint32_t)resHeight(r) * 2u; }
 
 enum class AckHint : uint8_t { None = 0, SlowDown = 1 };
 struct FrameAck {
@@ -132,7 +157,7 @@ struct FrameAck {
   uint8_t hint;     // AckHint
   uint16_t busyMs;  // how long the device needed to decode the last frame
 };
-constexpr int kResendMax = 60;
+constexpr int kResendMax = 200;
 struct Resend {
   uint16_t frameId;
   uint8_t n;
@@ -203,6 +228,7 @@ public:
   uint16_t received() const { return got_; }
   uint16_t count() const { return count_; }
   bool snapshot() const { return (flags_ & kChunkSnapshot) != 0; }
+  uint8_t flags() const { return flags_; } // kChunk* bits of the current (or last finished) frame
   uint8_t res() const { return res_; }
   const uint8_t *data() const { return buf_; }
   size_t length() const { return len_; }
@@ -271,15 +297,18 @@ private:
 };
 
 // ------------------------------------------------------------ flow control (node side)
-// One frame in flight. Acks that come back slowly or with a slow-down hint
-// lower the JPEG quality first, then the frame rate; quick acks raise them back
-// towards the requested limits.
+// One frame in flight. A link in trouble (lost frames, slow acks) lowers the
+// JPEG quality first, then the frame rate. A slow-down hint means the device
+// cannot show frames that fast: it lowers only the frame rate, because
+// smaller frames would not help it. Quick acks raise both back towards the
+// requested limits, frame rate first.
 class RateControl {
 public:
   void begin(uint8_t maxQuality, uint8_t maxFps);
   void setLimits(uint8_t maxQuality, uint8_t maxFps);
   // A frame finished: latency from the first chunk sent to the ack (ms), ok flag and hint.
   void onAck(uint32_t latencyMs, bool ok, bool slowDown);
+  uint8_t maxFps() const { return maxFps_; }
   void onTimeout(); // no ack within ackTimeoutMs()
   uint8_t quality() const { return q_; }
   uint8_t fps() const { return fps_; }

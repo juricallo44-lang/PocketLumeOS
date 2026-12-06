@@ -203,6 +203,7 @@ size_t encodeBeat(const Beat &b, uint8_t *out, size_t cap) {
   w.u8(b.quality);
   w.u8(b.res);
   w.u8(b.flags);
+  w.u8(b.rate);
   return end(w);
 }
 
@@ -328,8 +329,9 @@ Decode decodeBeat(const uint8_t *data, size_t len, Beat &b) {
   b.quality = r.u8();
   b.res = r.u8();
   b.flags = r.u8();
+  b.rate = r.u8();
   if (!r.ok) return Decode::Short;
-  return validChannel(b.channel) && b.res <= (uint8_t)Res::Qqvga ? Decode::Ok : Decode::BadValue;
+  return validChannel(b.channel) && validRes(b.res) ? Decode::Ok : Decode::BadValue;
 }
 
 Decode decodeCmd(const uint8_t *data, size_t len, Cmd &c) {
@@ -341,7 +343,7 @@ Decode decodeCmd(const uint8_t *data, size_t len, Cmd &c) {
   c.arg0 = r.u8();
   c.arg1 = r.u8();
   if (!r.ok) return Decode::Short;
-  return c.id >= (uint8_t)CmdId::Start && c.id <= (uint8_t)CmdId::SetFlip ? Decode::Ok : Decode::BadValue;
+  return c.id >= (uint8_t)CmdId::Start && c.id <= (uint8_t)CmdId::SetRadio ? Decode::Ok : Decode::BadValue;
 }
 
 Decode decodeCmdReply(const uint8_t *data, size_t len, CmdReply &c) {
@@ -371,7 +373,7 @@ Decode decodeChunk(const uint8_t *data, size_t len, ChunkHdr &h, const uint8_t *
   n = len - r.n;
   size_t off, want;
   if (h.count == 0 || h.count > kMaxChunks || h.index >= h.count || chunkCount(h.frameLen) != h.count ||
-      h.res > (uint8_t)Res::Qqvga || !chunkSlice(h.frameLen, h.index, off, want))
+      !validRes(h.res) || !chunkSlice(h.frameLen, h.index, off, want))
     return Decode::BadValue;
   if (n < want) return Decode::Short;
   if (n > want) return Decode::BadValue;
@@ -647,8 +649,13 @@ void RateControl::degrade() {
 }
 
 void RateControl::onAck(uint32_t latencyMs, bool ok, bool slowDown) {
-  if (!ok || slowDown || latencyMs > kSlowMs) {
+  if (!ok || latencyMs > kSlowMs) {
     degrade();
+    return;
+  }
+  if (slowDown) { // the device is the bottleneck, not the link: fewer frames, same quality
+    goodRun_ = 0;
+    if (fps_ > kMinFps) fps_ = (uint8_t)(fps_ - 2 < kMinFps ? kMinFps : fps_ - 2);
     return;
   }
   if (latencyMs >= kFastMs) {

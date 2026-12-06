@@ -156,7 +156,7 @@ static void test_cam_packets() {
   n = encodePairAck(pa, pkt, sizeof(pkt));
   TEST_ASSERT_EQUAL(Decode::BadValue, decodePairAck(pkt, n, pa2));
 
-  Beat b{(uint8_t)NodeState::Streaming, 11, 12, 55, (uint8_t)Res::Qqvga, 3};
+  Beat b{(uint8_t)NodeState::Streaming, 11, 12, 55, (uint8_t)Res::Qqvga, 3, 26};
   n = encodeBeat(b, pkt, sizeof(pkt));
   Beat b2{};
   TEST_ASSERT_EQUAL(Decode::Ok, decodeBeat(pkt, n, b2));
@@ -165,6 +165,15 @@ static void test_cam_packets() {
   TEST_ASSERT_EQUAL(55, b2.quality);
   TEST_ASSERT_EQUAL((uint8_t)Res::Qqvga, b2.res);
   TEST_ASSERT_EQUAL(3, b2.flags);
+  TEST_ASSERT_EQUAL(26, b2.rate);
+  b.res = (uint8_t)Res::Vga;
+  n = encodeBeat(b, pkt, sizeof(pkt));
+  TEST_ASSERT_EQUAL(Decode::Ok, decodeBeat(pkt, n, b2));
+  TEST_ASSERT_EQUAL((uint8_t)Res::Vga, b2.res);
+  b.res = kResCount; // unknown size
+  n = encodeBeat(b, pkt, sizeof(pkt));
+  TEST_ASSERT_EQUAL(Decode::BadValue, decodeBeat(pkt, n, b2));
+  b.res = (uint8_t)Res::Qqvga;
 
   Cmd cmd{0xBEEF, (uint8_t)CmdId::Start, (uint8_t)Res::Qvga, 60};
   n = encodeCmd(cmd, pkt, sizeof(pkt));
@@ -176,6 +185,16 @@ static void test_cam_packets() {
   cmd.id = 99;
   n = encodeCmd(cmd, pkt, sizeof(pkt));
   TEST_ASSERT_EQUAL(Decode::BadValue, decodeCmd(pkt, n, c2));
+  Cmd radio{3, (uint8_t)CmdId::SetRadio, (uint8_t)RadioMode::MaxSpeed, 0};
+  n = encodeCmd(radio, pkt, sizeof(pkt));
+  TEST_ASSERT_EQUAL(Decode::Ok, decodeCmd(pkt, n, c2));
+  TEST_ASSERT_EQUAL((uint8_t)CmdId::SetRadio, c2.id);
+  TEST_ASSERT_EQUAL((uint8_t)RadioMode::MaxSpeed, c2.arg0);
+  Cmd snap{4, (uint8_t)CmdId::Snapshot, (uint8_t)Res::Vga, (uint8_t)SnapFormat::Raw};
+  n = encodeCmd(snap, pkt, sizeof(pkt));
+  TEST_ASSERT_EQUAL(Decode::Ok, decodeCmd(pkt, n, c2));
+  TEST_ASSERT_EQUAL((uint8_t)Res::Vga, c2.arg0);
+  TEST_ASSERT_EQUAL((uint8_t)SnapFormat::Raw, c2.arg1);
 
   CmdReply cr{7, (uint8_t)CmdId::Start, (uint8_t)CmdStatus::Busy};
   n = encodeCmdReply(cr, pkt, sizeof(pkt));
@@ -196,7 +215,7 @@ static void test_cam_packets() {
   rs.n = kResendMax;
   for (int i = 0; i < kResendMax; ++i) rs.idx[i] = (uint16_t)(i * 3);
   n = encodeResend(rs, pkt, sizeof(pkt));
-  TEST_ASSERT_TRUE(n > 0 && n <= kEspNowMax);
+  TEST_ASSERT_TRUE(n > 0 && n <= kCtrlMax); // control packets fit in kCtrlMax
   Resend rs2{};
   TEST_ASSERT_EQUAL(Decode::Ok, decodeResend(pkt, n, rs2));
   TEST_ASSERT_EQUAL(kResendMax, rs2.n);
@@ -212,19 +231,27 @@ static void test_cam_packets() {
 }
 
 static void test_cam_chunks() {
-  // a frame of 1000 bytes: 5 chunks (4 x 228 + 88)
-  TEST_ASSERT_EQUAL(5, chunkCount(1000));
+  // a frame of 4 x 1450 + 88 = 5888 bytes: 5 chunks
+  constexpr size_t len = 4 * kChunkPayload + 88;
+  TEST_ASSERT_EQUAL(1470, kHeaderLen + kChunkHeaderLen + kChunkPayload); // one full ESP-NOW v2 packet
+  TEST_ASSERT_EQUAL(5, chunkCount(len));
   TEST_ASSERT_EQUAL(1, chunkCount(1));
   TEST_ASSERT_EQUAL(1, chunkCount(kChunkPayload));
   TEST_ASSERT_EQUAL(2, chunkCount(kChunkPayload + 1));
   size_t off, n;
-  TEST_ASSERT_TRUE(chunkSlice(1000, 4, off, n));
-  TEST_ASSERT_EQUAL(912, off);
+  TEST_ASSERT_TRUE(chunkSlice(len, 4, off, n));
+  TEST_ASSERT_EQUAL(4 * kChunkPayload, off);
   TEST_ASSERT_EQUAL(88, n);
-  TEST_ASSERT_FALSE(chunkSlice(1000, 5, off, n));
+  TEST_ASSERT_FALSE(chunkSlice(len, 5, off, n));
   TEST_ASSERT_FALSE(chunkSlice(0, 0, off, n));
+  // a raw 640x480 frame (2 bytes per pixel) fits in one frame
+  TEST_ASSERT_EQUAL(640, resWidth(Res::Vga));
+  TEST_ASSERT_EQUAL(480, resHeight(Res::Vga));
+  TEST_ASSERT_EQUAL(614400u, rawFrameLen(Res::Vga));
+  TEST_ASSERT_TRUE(rawFrameLen(Res::Vga) <= kMaxFrameBytes);
+  TEST_ASSERT_TRUE(chunkCount(rawFrameLen(Res::Vga)) <= kMaxChunks);
+  TEST_ASSERT_FALSE(validRes(kResCount));
 
-  const size_t len = 1000;
   uint8_t frame[len];
   for (size_t i = 0; i < len; ++i) frame[i] = (uint8_t)(rnd() & 0xFF);
   uint32_t crc = crc32(frame, len);
@@ -293,7 +320,7 @@ static void test_cam_chunks() {
   fa.reset();
   uint8_t bad[len];
   memcpy(bad, frame, len);
-  bad[500] ^= 0x10;
+  bad[2 * kChunkPayload + 10] ^= 0x10; // inside chunk 2
   for (uint16_t i = 0; i < 5; ++i) {
     pl = mk(80, i, i == 2 ? bad : frame, crc, pk);
     FrameAssembler::Add a = feedPkt(pk, pl);
@@ -446,13 +473,17 @@ static void test_cam_rate_control() {
   // slow acks lower the quality first (to 25), then the frame rate
   rc.onAck(400, true, false);
   TEST_ASSERT_EQUAL(37, rc.quality());
-  rc.onAck(50, true, true); // slow-down hint
+  // a slow-down hint (the device cannot show frames that fast) lowers only the frame rate
+  rc.onAck(50, true, true);
+  TEST_ASSERT_EQUAL(37, rc.quality());
+  TEST_ASSERT_EQUAL(6, rc.fps());
+  rc.onTimeout();
   TEST_ASSERT_EQUAL(29, rc.quality());
   rc.onTimeout();
   TEST_ASSERT_EQUAL(25, rc.quality());
-  TEST_ASSERT_EQUAL(8, rc.fps());
-  rc.onAck(100, false, false); // dropped frame
   TEST_ASSERT_EQUAL(6, rc.fps());
+  rc.onAck(100, false, false); // dropped frame
+  TEST_ASSERT_EQUAL(4, rc.fps());
   for (int i = 0; i < 10; ++i) rc.onTimeout();
   TEST_ASSERT_EQUAL(RateControl::kMinFps, rc.fps());
   TEST_ASSERT_EQUAL(RateControl::kMinQuality, rc.quality());
