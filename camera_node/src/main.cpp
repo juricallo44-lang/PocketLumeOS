@@ -112,7 +112,7 @@ Preferences g_prefs;
 ChannelScan g_scan;
 RateControl g_rate;
 QueueHandle_t g_rx = nullptr;
-bool g_cameraOk = false;
+std::atomic<bool> g_cameraOk{false}; // the encoder clears it if a camera restart fails
 uint32_t g_pairOpenUntil = 0;
 
 // transmit bookkeeping: callbacks arrive in send order
@@ -376,7 +376,10 @@ void reply(int di, const Cmd &c, CmdStatus st) {
 }
 
 // ------------------------------------------------------------ camera
-bool cameraInit() {
+// The driver checks every raw frame against the size it was started at and
+// drops any other, so a size change restarts it (about a quarter of a second).
+// The first start tries YUV 4:2:2 and keeps whichever format works.
+bool cameraStart(Res r, bool first) {
   camera_config_t c = {};
   c.ledc_channel = LEDC_CHANNEL_0;
   c.ledc_timer = LEDC_TIMER_0;
@@ -397,57 +400,68 @@ bool cameraInit() {
   c.pin_pwdn = CAM_PIN_PWDN;
   c.pin_reset = CAM_PIN_RESET;
   c.xclk_freq_hz = CAM_XCLK_HZ;
-  // The OV7670 has no JPEG engine: frames are encoded in software. Buffers are
-  // sized for 640x480 so every size fits; the stream then picks its own.
-  c.pixel_format = PIXFORMAT_YUV422;
-  c.frame_size = FRAMESIZE_VGA;
+  // The OV7670 has no JPEG engine: frames are encoded in software.
+  c.pixel_format = first || g_yuv ? PIXFORMAT_YUV422 : PIXFORMAT_RGB565;
+  c.frame_size = frameSize(r);
   c.fb_count = 2;
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;
+  if (!first) esp_camera_deinit();
   esp_err_t e = esp_camera_init(&c);
-  if (e != ESP_OK) {
+  if (e != ESP_OK && first) {
     Serial.printf("camera: YUV 4:2:2 not available (0x%x), using RGB565\n", (unsigned)e);
     esp_camera_deinit();
     c.pixel_format = PIXFORMAT_RGB565;
     e = esp_camera_init(&c);
   }
   if (e != ESP_OK) {
-    Serial.printf("camera: init failed (0x%x) - check the wiring in cam_pins.h\n", (unsigned)e);
+    Serial.printf("camera: init at %dx%d failed (0x%x) - check the wiring in cam_pins.h\n", resWidth(r), resHeight(r),
+                  (unsigned)e);
     return false;
   }
   g_yuv = c.pixel_format == PIXFORMAT_YUV422;
   sensor_t *s = esp_camera_sensor_get();
   if (s) {
-    if (s->set_framesize) s->set_framesize(s, frameSize(Res::Qvga));
     if (s->set_whitebal) s->set_whitebal(s, 1);
     if (s->set_awb_gain) s->set_awb_gain(s, 1);
     if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
     if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
-    Serial.printf("camera: sensor PID 0x%02X ready, %s\n", (unsigned)s->id.PID, g_yuv ? "YUV 4:2:2" : "RGB565");
+    if (first)
+      Serial.printf("camera: sensor PID 0x%02X ready, %s\n", (unsigned)s->id.PID, g_yuv ? "YUV 4:2:2" : "RGB565");
   }
   return true;
 }
 
+bool cameraInit() { return cameraStart(Res::Qvga, true); }
+
 void encTask(void *) {
-  Res cur = Res::Qvga; // cameraInit leaves the sensor at 320x240
+  Res cur = Res::Qvga; // cameraInit starts the sensor at 320x240
   bool vflip = false, mirror = false;
+  int settle = 0; // frames to skip after a restart while exposure settles
   for (;;) {
     EncJob j;
     if (xQueueReceive(g_encReq, &j, portMAX_DELAY) != pdTRUE) continue;
-    sensor_t *s = esp_camera_sensor_get();
-    if (s && j.res != cur && s->set_framesize) {
-      s->set_framesize(s, frameSize(j.res));
-      cur = j.res;
+    bool restarted = false;
+    if (j.res != cur) {
+      uint32_t t0 = millis();
+      if (cameraStart(j.res, false)) {
+        cur = j.res;
+      } else if (!cameraStart(cur, false)) { // back to the size that worked
+        g_cameraOk = false;
+      }
+      restarted = true;
+      settle = 4;
+      Serial.printf("camera: now %dx%d (%lu ms)\n", resWidth(cur), resHeight(cur), (unsigned long)(millis() - t0));
     }
-    if (s && (vflip != g_wantVflip || mirror != g_wantMirror)) {
+    sensor_t *s = g_cameraOk ? esp_camera_sensor_get() : nullptr;
+    if (s && (restarted || vflip != g_wantVflip || mirror != g_wantMirror)) {
       vflip = g_wantVflip;
       mirror = g_wantMirror;
       if (s->set_vflip) s->set_vflip(s, vflip ? 1 : 0);
       if (s->set_hmirror) s->set_hmirror(s, mirror ? 1 : 0);
     }
-    camera_fb_t *fb = esp_camera_fb_get();
-    // after a size change the first buffer may still hold the old size
-    for (int k = 0; k < 2 && fb && fb->width != (size_t)resWidth(cur); ++k) {
+    camera_fb_t *fb = s ? esp_camera_fb_get() : nullptr;
+    for (; settle > 0 && fb; --settle) {
       esp_camera_fb_return(fb);
       fb = esp_camera_fb_get();
     }
