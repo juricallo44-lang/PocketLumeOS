@@ -126,6 +126,16 @@ One line per autonomous decision: decision — reason.
 - External power: a USB host is the only signal the chip sees (`usb_serial_jtag_is_connected`, start-of-frame packets), so a phone charger is found from the voltage: a rise of 10 points that lasts 2 minutes. If the charge then stops rising for 15 minutes below 90 %, or falls, the gauge goes back to battery. A recovery after a heavy load can look like a charger for a moment; the shown value does not change while that is decided.
 - While music, a tone pattern or a call plays, the speaker (up to 1.5 W) is a load the model does not include, so the percentage is held and only the measured voltage is updated.
 
+## Music
+Redesign, part 1 (the engine). The spec is `docs/superpowers/specs/2026-12-06-music-player-redesign-design.md`.
+- AAC and M4A: decoded with the Helix AAC decoder (RealNetworks, RPSL 1.0 / RCSL), vendored unmodified in `lib/helix_aac` from arduino-libhelix v0.9.4 (`src/libhelix-aac`) with our own MIT shims (PSRAM allocator, config with SBR). arduino-libhelix itself was not added: its wrapper is GPL-3.0 and it ships a second MP3 decoder. The RPSL lets us ship the unmodified source and binaries built from it; the licence texts are in `lib/helix_aac` and the notice in `THIRD_PARTY_NOTICES.md`. HE-AAC v2 plays as HE-AAC (Helix has no parametric stereo).
+- M4A files are read from their `moov` (sample table kept as a compact chunk map); raw `.aac` files are ADTS and their length is estimated from up to 64 frames.
+- The indexer scans every folder on the SD card and the internal storage (any depth up to 16) and skips only hidden folders and the system folders `System Volume Information`, `$RECYCLE.BIN` and `LOST.DIR`. Voice memos therefore show in Songs.
+- "Recently added" keeps when each file was first seen (`added` in `music_lists.json`): the file time on the first scan after this update, later the time it was first found.
+- The tag editor writes ID3v2.3 (UTF-16 when a field is not ASCII). A tag that fits replaces the old one in place; otherwise the file is rewritten through `<name>.tmp`, checked, and renamed. The playing track is stopped for the save and restarted at the same place.
+- Internet radio uses `esp_http_client` with a 256 KB PSRAM buffer, ICY titles, `.m3u`/`.pls` playlists and MP3 or AAC streams. SHOUTcast v1 servers that answer `ICY 200 OK` may not connect.
+- `MediaSession` (UI task only) is what the Control Center and lock screen read: source, title, subtitle, position, a 96 x 96 cover, and play/pause, next, previous and seek sent back to the player.
+
 ## Name
 - The project is PocketlumeOS (it was ObsidianOS, which is already the name of a Linux distribution). Before the rename, a web search found no software, OS or device called Pocketlume; that is not a trademark clearance.
 - Kept on purpose: the key-derivation label "ObsidianOS camera link" (changing it would give newly paired devices and nodes on different firmware different keys), the "Obsidian" theme (a colour scheme name) and test vectors. NVS namespaces never carried the name, so saved settings survive the update; only the default nickname for new setups changes to "Pocketlume".
