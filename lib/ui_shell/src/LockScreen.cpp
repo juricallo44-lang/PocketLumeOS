@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "AudioService.h"
+#include "MediaCard.h"
+#include "MediaSession.h"
 #include "NetService.h"
 #include "Notifications.h"
 #include "Settings.h"
@@ -26,6 +28,9 @@ lv_obj_t *s_wxPill = nullptr;
 lv_obj_t *s_wxIcon = nullptr;
 lv_obj_t *s_wxText = nullptr;
 lv_obj_t *s_notifs = nullptr;
+lv_obj_t *s_media = nullptr; // media card: controls only, never opens or unlocks anything
+uint32_t s_lastPlayMs = 0;   // lv_tick when something was last seen playing
+bool s_everPlayed = false;
 lv_obj_t *s_track = nullptr;
 lv_obj_t *s_knob = nullptr;
 lv_obj_t *s_hint = nullptr;
@@ -86,7 +91,8 @@ void loadNotifs() {
   s_notifVersion = NotificationCenter::version();
   lv_obj_clean(s_notifs);
   int n = NotificationCenter::count();
-  for (int i = 0; i < n && i < 3; ++i) {
+  int shown = lv_obj_has_flag(s_media, LV_OBJ_FLAG_HIDDEN) ? 3 : 1; // the media card takes the room of two
+  for (int i = 0; i < n && i < shown; ++i) {
     Notification nt;
     if (!NotificationCenter::get(i, nt)) continue;
     lv_obj_t *c = Ui::card(s_notifs);
@@ -102,13 +108,35 @@ void loadNotifs() {
     lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
     lv_obj_set_width(t, lv_pct(100));
   }
-  if (n > 3) {
+  if (n > shown) {
     char more[32];
-    snprintf(more, sizeof(more), "+%d more", n - 3);
+    snprintf(more, sizeof(more), "+%d more", n - shown);
     lv_obj_t *l = Ui::label(s_notifs, more, Theme::small());
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(l, lv_pct(100));
   }
+}
+
+// Shown while something plays, or was paused less than 10 minutes ago, and
+// hidden under the PIN keypad.
+void updateMedia() {
+  MediaSession::Info i = MediaSession::info();
+  uint32_t now = lv_tick_get();
+  bool has = i.source != MediaSession::Source::None;
+  if (has && i.playing) {
+    s_lastPlayMs = now;
+    s_everPlayed = true;
+  }
+  if (!s_media) return;
+  bool recent = i.playing || (s_everPlayed && (int32_t)(now - s_lastPlayMs) < 10 * 60 * 1000);
+  bool show = has && recent && lv_obj_has_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
+  bool shown = !lv_obj_has_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+  if (show != shown) {
+    if (show) lv_obj_clear_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    loadNotifs(); // one notification with the card, three without
+  }
+  if (show) MediaCard::update(s_media);
 }
 
 void updateClock(bool force) {
@@ -183,6 +211,7 @@ void pinKey(lv_event_t *e) {
     lv_obj_add_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_track, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_x(s_knob, 4);
+    updateMedia();
   } else if (strlen(s_pin) < 4) {
     strncat(s_pin, t, 1);
   }
@@ -271,6 +300,7 @@ void knobEvent(lv_event_t *e) {
         s_pin[0] = 0;
         setDots();
         pinMessage();
+        updateMedia();
       } else {
         finishUnlock();
       }
@@ -301,7 +331,12 @@ void shimmer() {
 }
 
 void tick(lv_timer_t *) {
-  if (!s_root || lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) return;
+  if (!s_root) return;
+  if (lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) {
+    updateMedia(); // keeps the "last played" time while unlocked
+    return;
+  }
+  updateMedia();
   updateClock(false);
   if (s_notifVersion != NotificationCenter::version()) loadNotifs();
   if (s_lockoutUntil && !lv_obj_has_flag(s_pinPanel, LV_OBJ_FLAG_HIDDEN)) pinMessage();
@@ -340,11 +375,26 @@ void begin(void (*onUnlocked)()) {
   lv_obj_set_style_pad_column(s_wxPill, 6, 0);
   s_wxIcon = VectorIcons::create(s_wxPill, IconId::WxClearDay, 22, Theme::iconAccent());
   s_wxText = Ui::label(s_wxPill, "", nullptr);
-  lv_obj_align(s_wxPill, LV_ALIGN_TOP_MID, 0, 132);
 
-  s_notifs = Ui::plain(s_root);
-  lv_obj_set_size(s_notifs, 300, 190);
-  lv_obj_align(s_notifs, LV_ALIGN_TOP_MID, 0, 176);
+  // under the date: media card (when playing), weather pill, notifications
+  lv_obj_t *mid = Ui::plain(s_root);
+  lv_obj_set_size(mid, 300, 234);
+  lv_obj_align(mid, LV_ALIGN_TOP_MID, 0, 132);
+  lv_obj_set_flex_flow(mid, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(mid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(mid, 8, 0);
+  MediaCard::Opts mo = {56, false, nullptr, nullptr};
+  s_media = MediaCard::create(mid, mo);
+  lv_obj_set_style_bg_opa(s_media, 217, 0); // glass: tile at ~85 %
+  lv_obj_set_style_border_color(s_media, Theme::pal().accent, 0);
+  lv_obj_set_style_border_opa(s_media, 89, 0); // accent border at ~35 %
+  lv_obj_set_style_border_width(s_media, 1, 0);
+  lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_parent(s_wxPill, mid);
+
+  s_notifs = Ui::plain(mid);
+  lv_obj_set_width(s_notifs, lv_pct(100));
+  lv_obj_set_flex_grow(s_notifs, 1);
   lv_obj_set_flex_flow(s_notifs, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(s_notifs, 6, 0);
 
@@ -371,7 +421,7 @@ void begin(void (*onUnlocked)()) {
     lv_obj_add_event_cb(s_knob, knobEvent, c, nullptr);
   shimmer();
   buildPinPanel();
-  s_timer = lv_timer_create(tick, 1000, nullptr);
+  s_timer = lv_timer_create(tick, 500, nullptr); // 500 ms keeps the media card's buttons current
   lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -393,6 +443,7 @@ bool visible() { return s_root && !lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN); 
 void refresh() {
   updateClock(true);
   loadWeather();
+  updateMedia();
   loadNotifs();
 }
 
