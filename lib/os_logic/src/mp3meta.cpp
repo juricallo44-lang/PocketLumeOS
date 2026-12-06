@@ -151,6 +151,8 @@ void readV1(ReadAtFn rd, void *ctx, uint32_t fileSize, Id3Info &out, bool &found
 }
 } // namespace
 
+const char *id3GenreName(int index) { return index >= 0 && index < kGenreCount ? kGenres[index] : nullptr; }
+
 bool readId3(ReadAtFn rd, void *ctx, uint32_t fileSize, Id3Info &out) {
   memset(&out, 0, sizeof(out));
   bool found = false;

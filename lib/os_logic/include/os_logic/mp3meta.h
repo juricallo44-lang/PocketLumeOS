@@ -55,4 +55,7 @@ bool probeMp3(ReadAtFn rd, void *ctx, uint32_t fileSize, uint32_t from, Mp3Info 
 // File offset to start decoding at `ms` (Xing seek table when present, else linear).
 uint32_t mp3SeekOffset(const Mp3Info &mi, uint32_t ms);
 
+// ID3v1 genre name for a 0-based genre number; nullptr when out of range.
+const char *id3GenreName(int index);
+
 } // namespace oslogic
