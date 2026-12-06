@@ -15,12 +15,15 @@
 #include "Storage.h"
 #include "Theme.h"
 #include "os_logic/lrc.h"
+#include "os_logic/thumbcache.h"
 
 namespace {
 
 constexpr int kSizes = 4;
-constexpr int kCap[kSizes] = {96, 2, 24, 8}; // Row, Media, Grid, Cover thumbnails kept in RAM
-constexpr int kMaxEntries = 200;              // the caps plus room for pinned thumbnails over a cap
+constexpr int kCap[kSizes] = {96, 3, 24, 8}; // Row, Media, Grid, Cover thumbnails kept in RAM (never more)
+constexpr int kMaxEntries = 96 + 3 + 24 + 8;
+constexpr int kNoRoom = 16;                   // thumbnails refused for lack of room, not asked for again until one is unpinned
+constexpr size_t kPiece = 16 * 1024;          // file I/O per FS lock: music on the same card never waits long
 constexpr int kQueue = 16;
 constexpr int kDone = 8;
 constexpr int kFailed = 64;
@@ -39,11 +42,8 @@ int sizeIndex(uint8_t px) {
 
 struct Entry {
   uint32_t key;
-  uint32_t used;
   lv_color_t *px;
-  int16_t refs; // cover widgets showing it
-  uint8_t size;
-  bool live;
+  oslogic::ThumbSlot s; // live, size, refs (cover widgets showing it), last use
   lv_img_dsc_t dsc;
 };
 
@@ -75,6 +75,9 @@ Entry *s_entries = nullptr;
 uint32_t s_clock = 0;
 uint32_t s_failed[kFailed] = {0};
 int s_failedPos = 0;
+uint32_t s_noRoom[kNoRoom] = {0};
+int s_noRoomPos = 0;
+oslogic::ThumbSlot *s_slots = nullptr; // scratch copy of the entries' slots for pickThumbSlot
 
 // shared, under s_mx
 SemaphoreHandle_t s_mx = nullptr;
@@ -110,6 +113,43 @@ uint32_t keyOf(const char *path, uint32_t off, uint32_t len) {
 }
 
 // ------------------------------------------------------------ task side
+
+FILE *openLocked(const char *path, const char *mode) {
+  FsLock l;
+  return fopen(path, mode);
+}
+
+int closeLocked(FILE *f) {
+  FsLock l;
+  return fclose(f);
+}
+
+// n bytes from off, one FS lock per piece.
+bool readPieces(FILE *f, uint32_t off, void *dst, size_t n) {
+  {
+    FsLock l;
+    if (fseek(f, (long)off, SEEK_SET) != 0) return false;
+  }
+  uint8_t *p = static_cast<uint8_t *>(dst);
+  for (size_t got = 0; got < n;) {
+    size_t want = n - got > kPiece ? kPiece : n - got;
+    FsLock l;
+    if (fread(p + got, 1, want, f) != want) return false;
+    got += want;
+  }
+  return true;
+}
+
+bool writePieces(FILE *f, const void *src, size_t n) {
+  const uint8_t *p = static_cast<const uint8_t *>(src);
+  for (size_t put = 0; put < n;) {
+    size_t want = n - put > kPiece ? kPiece : n - put;
+    FsLock l;
+    if (fwrite(p + put, 1, want, f) != want) return false;
+    put += want;
+  }
+  return true;
+}
 
 lv_color_t *cropScale(const lv_color_t *src, int w, int h, int t) {
   lv_color_t *out = static_cast<lv_color_t *>(heap_caps_malloc((size_t)t * t * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
@@ -150,15 +190,12 @@ lv_color_t *readThumb(const Request &r) {
   lv_color_t *px = static_cast<lv_color_t *>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
   if (!px) return nullptr;
   bool ok = false;
-  {
-    FsLock l;
-    FILE *f = fopen(path, "rb");
-    if (f) {
-      uint32_t hdr[2] = {0, 0};
-      ok = fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && hdr[0] == kThumbMagic &&
-           hdr[1] == ((uint32_t)r.size << 16 | r.size) && fread(px, 1, n, f) == n;
-      fclose(f);
-    }
+  FILE *f = openLocked(path, "rb");
+  if (f) {
+    uint32_t hdr[2] = {0, 0};
+    ok = readPieces(f, 0, hdr, sizeof(hdr)) && hdr[0] == kThumbMagic && hdr[1] == ((uint32_t)r.size << 16 | r.size) &&
+         readPieces(f, sizeof(hdr), px, n);
+    closeLocked(f);
   }
   if (!ok) {
     heap_caps_free(px);
@@ -170,21 +207,22 @@ lv_color_t *readThumb(const Request &r) {
 void writeThumb(const Request &r, const lv_color_t *px) {
   char path[64];
   if (!thumbPath(r, path, sizeof(path))) return;
-  FsLock l;
   if (!s_diskDir) {
     s_diskDir = true;
+    FsLock l;
     Storage::mkdirs(SD_ROOT "/music/.thumbs");
   }
-  FILE *f = fopen(path, "wb");
+  FILE *f = openLocked(path, "wb");
   if (!f) {
     s_diskOk = false; // any disk error: no disk cache for this session
     return;
   }
   size_t n = (size_t)r.size * r.size * sizeof(lv_color_t);
   uint32_t hdr[2] = {kThumbMagic, (uint32_t)r.size << 16 | r.size};
-  bool ok = fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr) && fwrite(px, 1, n, f) == n;
-  if (fclose(f) != 0) ok = false;
+  bool ok = writePieces(f, hdr, sizeof(hdr)) && writePieces(f, px, n);
+  if (closeLocked(f) != 0) ok = false;
   if (!ok) {
+    FsLock l;
     ::remove(path); // a short file would only be rejected later; drop it now
     s_diskOk = false;
   }
@@ -195,13 +233,10 @@ lv_color_t *decode(const Request &r) {
   uint8_t *data = static_cast<uint8_t *>(heap_caps_malloc(r.len, MALLOC_CAP_SPIRAM));
   if (!data) return nullptr;
   bool ok = false;
-  {
-    FsLock l;
-    FILE *f = fopen(r.path, "rb");
-    if (f) {
-      ok = fseek(f, (long)r.off, SEEK_SET) == 0 && fread(data, 1, r.len, f) == r.len;
-      fclose(f);
-    }
+  FILE *f = openLocked(r.path, "rb");
+  if (f) {
+    ok = readPieces(f, r.off, data, r.len); // embedded art can be megabytes
+    closeLocked(f);
   }
   if (!ok) {
     heap_caps_free(data);
@@ -223,12 +258,18 @@ lv_color_t *decode(const Request &r) {
 }
 
 bool readSmall(const char *path, char *&text, size_t &len) {
-  FsLock l;
-  FILE *f = fopen(path, "rb");
+  FILE *f = openLocked(path, "rb");
   if (!f) return false;
   text = static_cast<char *>(heap_caps_malloc(kMaxLyrics + 1, MALLOC_CAP_SPIRAM));
-  len = text ? fread(text, 1, kMaxLyrics, f) : 0;
-  fclose(f);
+  len = 0;
+  while (text && len < kMaxLyrics) {
+    size_t want = kMaxLyrics - len > kPiece ? kPiece : kMaxLyrics - len;
+    FsLock l;
+    size_t got = fread(text + len, 1, want, f);
+    len += got;
+    if (got != want) break;
+  }
+  closeLocked(f);
   if (!text) return false;
   text[len] = 0;
   return true;
@@ -320,7 +361,7 @@ void task(void *) {
 
 Entry *find(uint32_t key, uint8_t size) {
   for (int i = 0; i < kMaxEntries; ++i)
-    if (s_entries[i].live && s_entries[i].key == key && s_entries[i].size == size) return &s_entries[i];
+    if (s_entries[i].s.live && s_entries[i].key == key && s_entries[i].s.size == size) return &s_entries[i];
   return nullptr;
 }
 
@@ -328,14 +369,25 @@ void freeEntry(Entry &e) {
   lv_img_cache_invalidate_src(&e.dsc);
   heap_caps_free(e.px);
   e.px = nullptr;
-  e.live = false;
-  e.refs = 0;
+  e.s.live = false;
+  e.s.refs = 0;
 }
 
 bool failed(uint32_t key) {
   for (uint32_t k : s_failed)
     if (k == key) return true;
+  for (uint32_t k : s_noRoom)
+    if (k == key) return true;
   return false;
+}
+
+// A thumbnail stopped being shown: there is room again for ones refused before.
+void unpin(Entry *e) {
+  if (!e) return;
+  if (--e->s.refs <= 0) {
+    e->s.refs = 0;
+    memset(s_noRoom, 0, sizeof(s_noRoom));
+  }
 }
 
 void insert(const Done &d) {
@@ -348,35 +400,19 @@ void insert(const Done &d) {
     heap_caps_free(d.px);
     return;
   }
-  int si = sizeIndex(d.size), have = 0;
-  Entry *freeSlot = nullptr, *lru = nullptr;
-  for (int i = 0; i < kMaxEntries; ++i) {
-    Entry &e = s_entries[i];
-    if (!e.live) {
-      if (!freeSlot) freeSlot = &e;
-      continue;
-    }
-    if (e.size != d.size) continue;
-    ++have;
-    if (e.refs <= 0 && (!lru || (int32_t)(e.used - lru->used) < 0)) lru = &e;
-  }
-  Entry *slot = nullptr;
-  if (have >= kCap[si] && lru) {
-    freeEntry(*lru);
-    slot = lru;
-  } else {
-    slot = freeSlot; // under the cap, or every thumbnail of this size is on screen
-  }
-  if (!slot) {
+  for (int i = 0; i < kMaxEntries; ++i) s_slots[i] = s_entries[i].s;
+  int at = oslogic::pickThumbSlot(s_slots, kMaxEntries, d.size, kCap[sizeIndex(d.size)]);
+  if (at < 0) { // every thumbnail of this size is on screen: not again until one is unpinned
     heap_caps_free(d.px);
+    s_noRoom[s_noRoomPos] = d.key;
+    s_noRoomPos = (s_noRoomPos + 1) % kNoRoom;
     return;
   }
+  Entry *slot = &s_entries[at];
+  if (slot->s.live) freeEntry(*slot);
   slot->key = d.key;
-  slot->size = d.size;
   slot->px = d.px;
-  slot->refs = 0;
-  slot->used = ++s_clock;
-  slot->live = true;
+  slot->s = {true, d.size, 0, ++s_clock};
   memset(&slot->dsc, 0, sizeof(slot->dsc));
   slot->dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
   slot->dsc.header.w = d.size;
@@ -430,8 +466,9 @@ void begin() {
   s_entries = static_cast<Entry *>(heap_caps_calloc(kMaxEntries, sizeof(Entry), MALLOC_CAP_SPIRAM));
   s_queue = static_cast<Request *>(heap_caps_calloc(kQueue, sizeof(Request), MALLOC_CAP_SPIRAM));
   s_lyrReq = static_cast<LyricsReq *>(heap_caps_calloc(1, sizeof(LyricsReq), MALLOC_CAP_SPIRAM));
+  s_slots = static_cast<oslogic::ThumbSlot *>(heap_caps_calloc(kMaxEntries, sizeof(oslogic::ThumbSlot), MALLOC_CAP_SPIRAM));
   s_mx = xSemaphoreCreateMutex();
-  if (!s_entries || !s_queue || !s_lyrReq || !s_mx) return;
+  if (!s_entries || !s_queue || !s_lyrReq || !s_slots || !s_mx) return;
   // priority 1 on core 0: below the audio and network tasks
   xTaskCreatePinnedToCore(task, "musicwk", 6144, nullptr, 1, &s_task, 0);
 }
@@ -446,7 +483,7 @@ const lv_img_dsc_t *art(int trackId, ArtSize s) {
   q.size = (uint8_t)s;
   Entry *e = find(q.key, q.size);
   if (e) {
-    e->used = ++s_clock;
+    e->s.used = ++s_clock;
     return &e->dsc;
   }
   if (failed(q.key)) return nullptr;
@@ -462,21 +499,29 @@ void show(lv_obj_t *cover, int trackId, ArtSize s) {
   Entry *now = entryOf(d);
   Entry *old = static_cast<Entry *>(lv_obj_get_user_data(cover));
   if (old != now) {
-    if (old) --old->refs;
-    if (now) ++now->refs;
+    if (now) ++now->s.refs;
+    unpin(old);
     lv_obj_set_user_data(cover, now);
   }
   if (!lv_obj_has_flag(cover, LV_OBJ_FLAG_USER_1)) { // unpin when the widget goes away
     lv_obj_add_flag(cover, LV_OBJ_FLAG_USER_1);
     lv_obj_add_event_cb(
         cover, [](lv_event_t *e) {
-          Entry *x = static_cast<Entry *>(lv_obj_get_user_data(lv_event_get_target(e)));
-          if (x) --x->refs;
+          unpin(static_cast<Entry *>(lv_obj_get_user_data(lv_event_get_target(e))));
         },
         LV_EVENT_DELETE, nullptr);
   }
   MStyle::setCover(cover, d);
 }
+
+void release(lv_obj_t *cover) {
+  if (!cover || !lv_obj_get_user_data(cover)) return;
+  unpin(static_cast<Entry *>(lv_obj_get_user_data(cover)));
+  lv_obj_set_user_data(cover, nullptr);
+  MStyle::setCover(cover, nullptr);
+}
+
+bool showing(lv_obj_t *cover) { return cover && lv_obj_get_user_data(cover); }
 
 void keepOnly(const int *trackIds, int n, ArtSize s) {
   if (!s_task) return;
@@ -521,7 +566,7 @@ void clearMemory() {
   if (!s_task) return;
   drain();
   for (int i = 0; i < kMaxEntries; ++i)
-    if (s_entries[i].live && s_entries[i].refs <= 0) freeEntry(s_entries[i]);
+    if (s_entries[i].s.live && s_entries[i].s.refs <= 0) freeEntry(s_entries[i]);
   Lock l;
   s_qCount = 0;
   heap_caps_free(s_lyrText);

@@ -11,12 +11,14 @@
 #include "Music/MusicStyle.h"
 #include "MusicScreen.h"
 #include "Theme.h"
+#include "os_logic/thumbcache.h"
 
 namespace {
 
 constexpr int kMax = MusicLib::kMaxTracks;
 constexpr int kBatch = 24;
 constexpr int kCard = 144;
+constexpr int kNear = 48; // covers asked for after a scroll (rows within a view height)
 
 enum class Sort : uint8_t { Name, Artist, Year };
 Sort s_sort = Sort::Name;
@@ -145,12 +147,15 @@ private:
 
   void fill() {
     int end = shown_ + kBatch < n_ ? shown_ + kBatch : n_;
-    for (int i = shown_; i < end; ++i) {
+    int i = shown_;
+    for (; i < end; ++i) {
+      const MusicLib::Track *t = MusicLib::track(reps_[i]);
+      if (!t) break; // the library changed under us: the reload is on its way
       lv_obj_t *o = grid_ ? MusicUi::albumCard(box_, reps_[i], kCard, onTap, this) : listItem(i);
-      lv_obj_set_user_data(o, (void *)(uintptr_t)MusicLib::track(reps_[i])->hash);
+      lv_obj_set_user_data(o, (void *)(uintptr_t)t->hash);
       items_[i] = o;
     }
-    shown_ = end;
+    shown_ = i;
     count_ = MusicLib::count();
   }
 
@@ -225,15 +230,24 @@ private:
   static void onScrollEnd(lv_event_t *e) {
     GroupScreen *s = static_cast<GroupScreen *>(lv_event_get_user_data(e));
     if (!s->box_) return;
+    // covers near the view show (again); far off ones are released, so the cache never fills with pinned rows
+    ArtSize want = s->grid_ ? ArtSize::Grid : ArtSize::Row;
     lv_area_t view;
     lv_obj_get_coords(s->body_, &view);
-    int vis[16], n = 0;
-    for (int i = 0; i < s->shown_ && n < 16; ++i) {
+    int vis[kNear], n = 0;
+    for (int i = 0; i < s->shown_; ++i) {
+      lv_obj_t *cv = s->items_[i] ? s->coverOf(i) : nullptr;
+      if (!cv) continue;
       lv_area_t a;
       lv_obj_get_coords(s->items_[i], &a);
-      if (a.y2 >= view.y1 && a.y1 <= view.y2) vis[n++] = s->reps_[i];
+      if (!oslogic::nearView(a.y1, a.y2, view.y1, view.y2)) {
+        MusicWorker::release(cv);
+        continue;
+      }
+      if (n < kNear) vis[n++] = s->reps_[i];
+      if (!MusicWorker::showing(cv)) MusicWorker::show(cv, s->reps_[i], want);
     }
-    MusicWorker::keepOnly(vis, n, s->grid_ ? ArtSize::Grid : ArtSize::Row);
+    MusicWorker::keepOnly(vis, n, want);
   }
 
   ListKind kind_ = ListKind::Album;

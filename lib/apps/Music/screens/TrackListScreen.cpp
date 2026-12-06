@@ -18,6 +18,7 @@
 #include "Theme.h"
 #include "Toast.h"
 #include "VectorIcons.h"
+#include "os_logic/thumbcache.h"
 
 namespace {
 
@@ -26,6 +27,7 @@ constexpr int kBatch = 40;
 constexpr int kRowH = 56;
 constexpr int kThumb = 44;
 constexpr int kSearchGroups = 6; // albums / artists shown in search results
+constexpr int kNear = 48;        // covers asked for after a scroll (rows within a view height)
 
 enum class Sort : uint8_t { Title, Artist, Album, Duration };
 Sort s_sort = Sort::Title;
@@ -175,7 +177,10 @@ private:
 
   void setCountLine() {
     uint32_t total = 0;
-    for (int i = 0; i < n_; ++i) total += MusicLib::track(ids_[i])->durMs;
+    for (int i = 0; i < n_; ++i) {
+      const MusicLib::Track *t = MusicLib::track(ids_[i]);
+      if (t) total += t->durMs;
+    }
     char d[16], s[48];
     MusicLib::fmtDuration(total, d, sizeof(d));
     if (args_.list == ListKind::Songs && s_sort != Sort::Title)
@@ -227,9 +232,9 @@ private:
     Ui::label(col, s, MStyle::muted());
   }
 
-  lv_obj_t *makeRow(lv_obj_t *parent, int pos) {
+  lv_obj_t *makeRow(lv_obj_t *parent, int pos, const MusicLib::Track &track) {
     int id = ids_[pos];
-    const MusicLib::Track *t = MusicLib::track(id);
+    const MusicLib::Track *t = &track;
     lv_obj_t *r = lv_obj_create(parent);
     lv_obj_remove_style_all(r);
     lv_obj_add_style(r, Theme::btnPressed(), LV_STATE_PRESSED);
@@ -307,13 +312,16 @@ private:
     if (!list_) return;
     int end = shown_ + kBatch < n_ ? shown_ + kBatch : n_;
     int cur = MusicPlayer::current();
-    for (int i = shown_; i < end; ++i) {
-      rows_[i] = makeRow(list_, i);
-      hashes_[i] = MusicLib::track(ids_[i])->hash;
+    int i = shown_;
+    for (; i < end; ++i) {
+      const MusicLib::Track *t = MusicLib::track(ids_[i]);
+      if (!t) break; // the library changed under us: the reload is on its way
+      rows_[i] = makeRow(list_, i, *t);
+      hashes_[i] = t->hash;
       paintHeart(i);
       if (ids_[i] == cur) paint(i, true);
     }
-    shown_ = end;
+    shown_ = i;
     playing_ = cur;
     changes_ = MusicPlayer::changes();
   }
@@ -327,17 +335,25 @@ private:
     if (s->shown_ < s->n_ && lv_obj_get_scroll_bottom(s->body_) < 4 * kRowH) s->fill();
   }
 
-  // Drop queued covers for rows that are no longer on screen.
+  // Covers near the view show (again); rows far off release theirs, so the
+  // cache never fills with pinned rows; queued covers for them are dropped.
   static void onScrollEnd(lv_event_t *e) {
     TrackListScreen *s = self(e);
     if (!s->list_ || !s->shown_) return;
     lv_area_t view;
     lv_obj_get_coords(s->body_, &view);
-    int vis[16], n = 0;
-    for (int i = 0; i < s->shown_ && n < 16; ++i) {
+    int vis[kNear], n = 0;
+    for (int i = 0; i < s->shown_; ++i) {
+      if (!s->rows_[i]) continue;
+      lv_obj_t *cv = lv_obj_get_child(s->rows_[i], 0);
       lv_area_t a;
       lv_obj_get_coords(s->rows_[i], &a);
-      if (a.y2 >= view.y1 && a.y1 <= view.y2) vis[n++] = s->ids_[i];
+      if (!oslogic::nearView(a.y1, a.y2, view.y1, view.y2)) {
+        MusicWorker::release(cv);
+        continue;
+      }
+      if (n < kNear) vis[n++] = s->ids_[i];
+      if (!MusicWorker::showing(cv)) MusicWorker::show(cv, s->ids_[i], ArtSize::Row);
     }
     MusicWorker::keepOnly(vis, n, ArtSize::Row);
   }

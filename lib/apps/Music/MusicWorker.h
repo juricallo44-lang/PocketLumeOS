@@ -8,7 +8,9 @@
 // size and keeps a copy on the SD card (/sd/music/.thumbs) for the next time.
 // A finished thumbnail posts EventType::MusicArt (i0 = track id, i1 = ArtSize).
 // A cover widget showing a thumbnail pins it, so the cache never frees pixels
-// an image still draws.
+// an image still draws. Each size has a hard cap; a thumbnail with no room
+// (every one of its size on screen) is not decoded again until one is
+// released, so long lists release the covers of rows far off screen.
 //
 // Lyrics: loadLyrics() looks for <name>.lrc beside the file, then
 // <root>/music/lyrics/<name>.lrc, then <name>.txt (up to 64 KB), and posts
@@ -31,6 +33,8 @@ const lv_img_dsc_t *art(int trackId, ArtSize s);
 // Shows trackId's cover in an MStyle::cover() widget (placeholder until it is ready)
 // and pins it while the widget shows it.
 void show(lv_obj_t *cover, int trackId, ArtSize s);
+void release(lv_obj_t *cover);                        // back to the placeholder, unpinned (a row far off screen)
+bool showing(lv_obj_t *cover);                        // pins a thumbnail now
 void keepOnly(const int *trackIds, int n, ArtSize s); // drop queued requests for rows no longer visible
 void loadLyrics(int trackId);                         // posts MusicLyrics when done
 // After MusicLyrics: the text (heap_caps_free it) and its kind: 1 synced (LRC),
