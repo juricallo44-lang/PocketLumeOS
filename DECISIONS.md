@@ -136,6 +136,14 @@ Redesign, part 1 (the engine). The spec is `docs/superpowers/specs/2026-12-06-mu
 - Internet radio uses `esp_http_client` with a 256 KB PSRAM buffer, ICY titles, `.m3u`/`.pls` playlists and MP3 or AAC streams. SHOUTcast v1 servers that answer `ICY 200 OK` may not connect.
 - `MediaSession` (UI task only) is what the Control Center and lock screen read: source, title, subtitle, position, a 96 x 96 cover, and play/pause, next, previous and seek sent back to the player.
 
+Redesign, parts 2 and 3 (the shell and the app).
+- Neon is a fourth system theme (violet on near-black); the Music app follows whichever theme is on, so it has no look of its own. Its style kit (`lib/apps/Music/MusicStyle`) builds "glass" cards, glow and gradient buttons from the theme's colours, and drops the glow on light themes.
+- Control Center and the lock screen show the same media card (`ui_shell/MediaCard`), fed by `MediaSession`: title, subtitle, a 96 px cover, progress and play/pause, previous, next. Control Center's panel grows from 408 to 500 px while the card shows; the lock screen lists one notification instead of three under it, hides it under the PIN pad, and drops it 10 minutes after playback stopped.
+- The app is a router (`MusicApp`) over screens (`lib/apps/Music/screens`): a back stack of up to 8 screen descriptions, only the top screen alive, the one below rebuilt from its description on Back. This keeps LVGL objects to one screen's worth (lists of 1,500 songs are built in batches of 40 as they scroll).
+- Covers and lyrics come from `MusicWorker`, a priority-1 task on core 0 that decodes covers (embedded or folder images) at four sizes (48, 96, 144, 180 px) into a PSRAM cache with a disk cache in `/sd/music/.thumbs`, and reads `.lrc`/`.txt` lyrics. A cover widget pins the cache entry it shows; rows that scroll away drop their queued decodes.
+- The spectrum (32 bands) is computed on the audio task only while a screen that draws it is visible.
+- Internet radio stations: 11 built-in public streams checked to answer with an audio content type, plus the owner's own (`/littlefs/radio.json`); favourites are pinned first. The lock-screen cover is the playing file's 96 px cover once the worker has it; radio has none.
+
 ## Name
 - The project is PocketlumeOS (it was ObsidianOS, which is already the name of a Linux distribution). Before the rename, a web search found no software, OS or device called Pocketlume; that is not a trademark clearance.
 - Kept on purpose: the key-derivation label "ObsidianOS camera link" (changing it would give newly paired devices and nodes on different firmware different keys), the "Obsidian" theme (a colour scheme name) and test vectors. NVS namespaces never carried the name, so saved settings survive the update; only the default nickname for new setups changes to "Pocketlume".
