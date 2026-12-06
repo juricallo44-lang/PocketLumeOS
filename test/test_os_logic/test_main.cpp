@@ -719,6 +719,7 @@ void runLrcTests(); // test_lrc.cpp
 void runRadioTests(); // test_radio.cpp
 void runMp4Tests(); // test_mp4.cpp
 void runId3WriteTests(); // test_id3write.cpp
+void runMusicScanTests(); // test_musicscan.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -763,6 +764,7 @@ static int runAll() {
   runRadioTests();
   runMp4Tests();
   runId3WriteTests();
+  runMusicScanTests();
   return UNITY_END();
 }
 

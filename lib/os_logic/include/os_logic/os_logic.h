@@ -31,3 +31,4 @@
 #include "os_logic/adts.h"
 #include "os_logic/mp4meta.h"
 #include "os_logic/id3write.h"
+#include "os_logic/musicscan.h"
