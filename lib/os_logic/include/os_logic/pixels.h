@@ -21,4 +21,11 @@ void rgb565beToRgb888(const uint8_t *src, int w, int h, uint8_t *dst);
 // high byte first. dst holds (w / f) x (h / f) pixels; a remainder is cut off.
 void rgb888Thumb(const uint8_t *src, int w, int h, int f, uint8_t *dst);
 
+// Half size, each output pixel the rounded average of a 2 x 2 block, in the
+// same format as the input. dst holds (w / 2) x (h / 2) pixels. The camera node
+// uses these for 160 x 120, because the OV7670 driver's own 160 x 120 mode
+// gives frames of the wrong length. YUYV: w must be a multiple of 4.
+void halveYuyv(const uint8_t *src, int w, int h, uint8_t *dst);
+void halveRgb565be(const uint8_t *src, int w, int h, uint8_t *dst);
+
 } // namespace oslogic

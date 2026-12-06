@@ -77,8 +77,39 @@ static void test_pixels_thumb() {
   TEST_ASSERT_EQUAL(1, one[0]);
 }
 
+void test_pixels_halve_yuyv() {
+  // 8 x 2 pixels: two output pairs. Each output Y averages a 2 x 2 block, each
+  // U and V the four input pairs' U and V.
+  const uint8_t src[2 * 16] = {
+      10, 100, 20, 200, 30, 110, 40, 210, 0, 128, 0, 128, 255, 128, 255, 128,
+      50, 102, 60, 202, 70, 112, 80, 212, 0, 128, 1, 128, 255, 128, 254, 128,
+  };
+  uint8_t dst[8] = {};
+  oslogic::halveYuyv(src, 8, 2, dst);
+  const uint8_t want[8] = {35, 106, 55, 206, 0, 128, 255, 128};
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(want, dst, 8);
+}
+
+void test_pixels_halve_rgb565() {
+  // 4 x 2: white, black, two reds / mixed greens and blues
+  auto px = [](unsigned r, unsigned g, unsigned b) { return (uint16_t)((r << 11) | (g << 5) | b); };
+  const uint16_t in[8] = {px(31, 63, 31), px(31, 63, 31), px(31, 0, 0), px(0, 63, 0),
+                          px(31, 63, 31), px(31, 63, 31), px(0, 0, 31), px(0, 0, 0)};
+  uint8_t src[16];
+  for (int i = 0; i < 8; ++i) {
+    src[2 * i] = (uint8_t)(in[i] >> 8);
+    src[2 * i + 1] = (uint8_t)in[i];
+  }
+  uint8_t dst[4] = {};
+  oslogic::halveRgb565be(src, 4, 2, dst);
+  TEST_ASSERT_EQUAL_HEX16(px(31, 63, 31), (uint16_t)((dst[0] << 8) | dst[1])); // white stays white
+  TEST_ASSERT_EQUAL_HEX16(px(8, 16, 8), (uint16_t)((dst[2] << 8) | dst[3]));   // (31+2)/4, (63+2)/4, (31+2)/4
+}
+
 void runPixelTests() {
   RUN_TEST(test_pixels_yuyv);
   RUN_TEST(test_pixels_rgb565);
   RUN_TEST(test_pixels_thumb);
+  RUN_TEST(test_pixels_halve_yuyv);
+  RUN_TEST(test_pixels_halve_rgb565);
 }

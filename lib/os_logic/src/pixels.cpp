@@ -61,4 +61,38 @@ void rgb888Thumb(const uint8_t *src, int w, int h, int f, uint8_t *dst) {
   }
 }
 
+void halveYuyv(const uint8_t *src, int w, int h, uint8_t *dst) {
+  const size_t stride = (size_t)w * 2;
+  for (int y = 0; y + 1 < h; y += 2) {
+    for (int x = 0; x + 3 < w; x += 4) { // 4 pixels (Y0 U Y1 V Y2 U Y3 V) of two rows become 2
+      const uint8_t *a = src + (size_t)y * stride + (size_t)x * 2;
+      const uint8_t *b = a + stride;
+      *dst++ = (uint8_t)((a[0] + a[2] + b[0] + b[2] + 2) >> 2);
+      *dst++ = (uint8_t)((a[1] + a[5] + b[1] + b[5] + 2) >> 2);
+      *dst++ = (uint8_t)((a[4] + a[6] + b[4] + b[6] + 2) >> 2);
+      *dst++ = (uint8_t)((a[3] + a[7] + b[3] + b[7] + 2) >> 2);
+    }
+  }
+}
+
+void halveRgb565be(const uint8_t *src, int w, int h, uint8_t *dst) {
+  const size_t stride = (size_t)w * 2;
+  for (int y = 0; y + 1 < h; y += 2) {
+    for (int x = 0; x + 1 < w; x += 2) {
+      const uint8_t *a = src + (size_t)y * stride + (size_t)x * 2;
+      const uint8_t *px[4] = {a, a + 2, a + stride, a + stride + 2};
+      unsigned r = 0, g = 0, b = 0;
+      for (const uint8_t *q : px) {
+        unsigned v = ((unsigned)q[0] << 8) | q[1];
+        r += v >> 11;
+        g += (v >> 5) & 63u;
+        b += v & 31u;
+      }
+      unsigned v = (((r + 2) >> 2) << 11) | (((g + 2) >> 2) << 5) | ((b + 2) >> 2);
+      *dst++ = (uint8_t)(v >> 8);
+      *dst++ = (uint8_t)v;
+    }
+  }
+}
+
 } // namespace oslogic

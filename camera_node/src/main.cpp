@@ -25,6 +25,7 @@
 #include "CamCrypto.h"
 #include "cam_pins.h"
 #include "os_logic/camproto.h"
+#include "os_logic/pixels.h"
 
 #ifndef CAM_PAIR_BUTTON
 #define CAM_PAIR_BUTTON 0 // BOOT button; -1 = none
@@ -44,7 +45,11 @@ constexpr int kTxFifo = 24;
 constexpr int kRxDepth = 24;
 
 uint8_t maxFps(Res r) { return r == Res::Qqvga ? 30 : r == Res::Vga ? 15 : 25; }
-framesize_t frameSize(Res r) { return r == Res::Qqvga ? FRAMESIZE_QQVGA : r == Res::Vga ? FRAMESIZE_VGA : FRAMESIZE_QVGA; }
+// The OV7670 driver's own 160x120 mode gives frames of the wrong length
+// (30720 bytes, not 38400), which it then drops: 160x120 is captured at
+// 320x240 and halved here (oslogic::halveYuyv / halveRgb565be).
+Res sensorRes(Res r) { return r == Res::Qqvga ? Res::Qvga : r; }
+framesize_t frameSize(Res r) { return r == Res::Vga ? FRAMESIZE_VGA : FRAMESIZE_QVGA; }
 
 // Radio rates for stream chunks, slowest (longest range) first.
 struct RateStep {
@@ -438,14 +443,15 @@ void encTask(void *) {
   Res cur = Res::Qvga; // cameraInit starts the sensor at 320x240
   bool vflip = false, mirror = false;
   int settle = 0; // frames to skip after a restart while exposure settles
+  uint8_t *halfBuf = nullptr; // 160x120 frames, made from 320x240 ones
   for (;;) {
     EncJob j;
     if (xQueueReceive(g_encReq, &j, portMAX_DELAY) != pdTRUE) continue;
     bool restarted = false;
-    if (j.res != cur) {
+    if (sensorRes(j.res) != cur) {
       uint32_t t0 = millis();
-      if (cameraStart(j.res, false)) {
-        cur = j.res;
+      if (cameraStart(sensorRes(j.res), false)) {
+        cur = sensorRes(j.res);
       } else if (!cameraStart(cur, false)) { // back to the size that worked
         g_cameraOk = false;
       }
@@ -467,17 +473,33 @@ void encTask(void *) {
     }
     uint8_t *out = nullptr;
     size_t len = 0;
-    bool ok = fb && fb->width == (size_t)resWidth(cur);
+    Res outRes = sensorRes(j.res) == cur ? j.res : cur; // a failed restart keeps the old size
+    bool ok = fb && fb->width == (size_t)resWidth(cur) && fb->len == rawFrameLen(cur);
+    camera_fb_t half;
+    camera_fb_t *src = fb;
+    if (ok && outRes != cur) { // 160x120 from a 320x240 frame
+      if (!halfBuf) halfBuf = static_cast<uint8_t *>(heap_caps_malloc(rawFrameLen(outRes), MALLOC_CAP_SPIRAM));
+      ok = halfBuf != nullptr;
+      if (ok) {
+        if (g_yuv) oslogic::halveYuyv(fb->buf, resWidth(cur), resHeight(cur), halfBuf);
+        else oslogic::halveRgb565be(fb->buf, resWidth(cur), resHeight(cur), halfBuf);
+        half = *fb;
+        half.buf = halfBuf;
+        half.len = rawFrameLen(outRes);
+        half.width = (size_t)resWidth(outRes);
+        half.height = (size_t)resHeight(outRes);
+        src = &half;
+      }
+    }
     if (ok && j.raw) { // lossless: the sensor's own pixels
-      ok = fb->len == rawFrameLen(cur);
-      out = ok ? static_cast<uint8_t *>(heap_caps_malloc(fb->len, MALLOC_CAP_SPIRAM)) : nullptr;
+      out = static_cast<uint8_t *>(heap_caps_malloc(src->len, MALLOC_CAP_SPIRAM));
       ok = out != nullptr;
       if (ok) {
-        memcpy(out, fb->buf, fb->len);
-        len = fb->len;
+        memcpy(out, src->buf, src->len);
+        len = src->len;
       }
     } else if (ok) {
-      ok = frame2jpg(fb, j.quality, &out, &len);
+      ok = frame2jpg(src, j.quality, &out, &len);
     }
     if (fb) esp_camera_fb_return(fb);
     if (!ok && out) {
@@ -488,7 +510,7 @@ void encTask(void *) {
     g_encLen = ok ? len : 0;
     g_encSnapshot = j.snapshot;
     g_encRaw = j.raw;
-    g_encRes = cur;
+    g_encRes = outRes;
     g_encReady = true; // the loop takes the buffer
     g_encBusy = false;
   }
