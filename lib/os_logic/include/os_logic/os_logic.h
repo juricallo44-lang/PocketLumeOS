@@ -23,3 +23,4 @@
 #include "os_logic/qr.h"
 #include "os_logic/touchcal.h"
 #include "os_logic/weather.h"
+#include "os_logic/spectrum.h"

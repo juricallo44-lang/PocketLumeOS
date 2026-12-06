@@ -714,6 +714,7 @@ void runQrTests(); // test_qr.cpp
 void runBatteryTests(); // test_battery.cpp
 void runAviTests(); // test_avi.cpp
 void runPixelTests(); // test_pixels.cpp
+void runSpectrumTests(); // test_spectrum.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -753,6 +754,7 @@ static int runAll() {
   runBatteryTests();
   runAviTests();
   runPixelTests();
+  runSpectrumTests();
   return UNITY_END();
 }
 
