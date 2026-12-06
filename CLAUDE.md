@@ -16,6 +16,12 @@ When a change is finished and the checks below pass:
 Push only finished, building work. Never force-push, never rewrite pushed
 history, and never push secrets (Wi-Fi or SIP passwords, keys, `.env`).
 
+Releases: a pushed tag `vX.Y.Z` (dash = pre-release) makes
+`.github/workflows/release.yml` build both firmwares with that version
+(`scripts/progname.py` -> `pl_version.h`), publish the GitHub release and
+rebuild the web flasher (`web/`, `scripts/flasher_site.py`, GitHub Pages).
+Tag a release only when the owner asks for one.
+
 ## Checks before every commit
 
 ```

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketlumeOS web flasher</title>
+<meta name="description" content="Install PocketlumeOS on an ES3C35P ESP32-S3 board, or the camera node firmware, from your browser.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root {
+    --bg: #0d0e12;
+    --tile: #1b1e26;
+    --border: #2a2f3d;
+    --pressed: #252935;
+    --accent: #ff6b1a;
+    --accent-pressed: #e05a10;
+    --text: #f5f7fa;
+    --muted: #8a90a2;
+    --ok: #4cc38a;
+    --warn: #f2c14e;
+    --radius: 14px;
+    --esp-tools-button-color: var(--accent);
+    --esp-tools-button-text-color: #0d0e12;
+    --esp-tools-button-border-radius: 10px;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 48px; }
+  header { margin-bottom: 28px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .gem {
+    width: 40px; height: 40px; flex: none;
+    border-radius: 12px; background: var(--accent);
+    display: grid; place-items: center;
+  }
+  h1 { margin: 0; font-size: 28px; letter-spacing: -0.01em; }
+  .lead { margin: 10px 0 0; color: var(--muted); }
+  section {
+    background: var(--tile);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  h2 { margin: 0 0 14px; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .step {
+    width: 26px; height: 26px; border-radius: 50%; flex: none;
+    background: var(--pressed); color: var(--accent);
+    display: grid; place-items: center; font-size: 14px; font-weight: 700;
+  }
+  .devices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .device {
+    text-align: left; cursor: pointer;
+    background: var(--bg); color: var(--text);
+    border: 2px solid var(--border); border-radius: 12px;
+    padding: 14px; font: inherit;
+  }
+  .device:hover { border-color: var(--muted); }
+  .device[aria-pressed="true"] { border-color: var(--accent); }
+  .device b { display: block; }
+  .device span { color: var(--muted); font-size: 14px; }
+  select {
+    width: 100%; padding: 12px; font: inherit;
+    background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+  }
+  .meta { margin-top: 10px; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  a { color: var(--accent); }
+  .install-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .install-btn {
+    background: var(--accent); color: #0d0e12;
+    border: 0; border-radius: 10px; padding: 13px 22px;
+    font: inherit; font-weight: 700; cursor: pointer;
+  }
+  .install-btn:hover { background: var(--accent-pressed); }
+  .install-btn:disabled { background: var(--pressed); color: var(--muted); cursor: default; }
+  .note {
+    margin: 14px 0 0; padding: 12px 14px; border-radius: 10px;
+    background: var(--bg); border: 1px solid var(--border);
+    color: var(--muted); font-size: 14px;
+  }
+  .note strong { color: var(--text); }
+  .warn { color: var(--warn); }
+  ol { margin: 0; padding-left: 20px; color: var(--muted); }
+  ol li { margin-bottom: 6px; }
+  ol li strong { color: var(--text); }
+  footer { color: var(--muted); font-size: 14px; text-align: center; margin-top: 28px; }
+  @media (max-width: 520px) { .devices { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <div class="gem" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0d0e12" stroke-width="2" stroke-linejoin="round">
+          <path d="M6 3h12l4 6-10 12L2 9z"/><path d="M2 9h20M9 3l3 18 3-18"/>
+        </svg>
+      </div>
+      <h1>PocketlumeOS web flasher</h1>
+    </div>
+    <p class="lead">Install PocketlumeOS on your ES3C35P board, or the firmware for a camera node, straight from this page. Plug the board in with a USB cable and use Chrome or Edge on a computer.</p>
+  </header>
+
+  <section>
+    <h2><span class="step">1</span>Choose the device</h2>
+    <div class="devices" role="group" aria-label="Device">
+      <button class="device" type="button" data-product="phone" aria-pressed="true">
+        <b>Phone</b><span>ES3C35P 3.5" ESP32-S3 display board</span>
+      </button>
+      <button class="device" type="button" data-product="camera" aria-pressed="false">
+        <b>Camera node</b><span>ESP32-S3 with an OV7670 camera</span>
+      </button>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="step">2</span>Choose the version</h2>
+    <select id="version" aria-label="Version" disabled><option>Loading versions...</option></select>
+    <div class="meta" id="meta"></div>
+  </section>
+
+  <section>
+    <h2><span class="step">3</span>Connect and install</h2>
+    <div class="install-row">
+      <esp-web-install-button id="installer">
+        <button slot="activate" class="install-btn" id="installBtn" disabled>Connect</button>
+        <span slot="unsupported" class="warn">This browser cannot talk to USB devices. Open this page in Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="warn">Installing needs a secure (https) page.</span>
+      </esp-web-install-button>
+    </div>
+    <p class="note">When asked <strong>"Erase device?"</strong>: tick it for a first install. Leave it unticked when you update, so your settings, messages, contacts and paired camera nodes stay on the board.</p>
+  </section>
+
+  <section>
+    <h2><span class="step">?</span>If it does not connect</h2>
+    <ol>
+      <li>Use a USB cable that carries data, not a charge-only one.</li>
+      <li>Hold <strong>BOOT</strong>, tap <strong>RESET</strong>, release <strong>BOOT</strong>, then click Connect again.</li>
+      <li>Camera nodes with a CH343 USB chip need its driver on some Windows PCs.</li>
+      <li>Close other programs that use the port (Arduino IDE, PlatformIO monitor).</li>
+      <li>After the install, press <strong>RESET</strong> on the board.</li>
+    </ol>
+  </section>
+
+  <footer>
+    <span id="repoLinks">PocketlumeOS is open source under the MIT License.</span>
+    Flashing is done by <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.
+  </footer>
+</main>
+
+<script>
+  const state = { product: "phone", versions: [], repo: "" };
+  const sel = document.getElementById("version");
+  const meta = document.getElementById("meta");
+  const installer = document.getElementById("installer");
+  const installBtn = document.getElementById("installBtn");
+
+  function fmtSize(n) {
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB";
+  }
+
+  function el(tag, text, attrs) {
+    const e = document.createElement(tag);
+    if (text) e.textContent = text;
+    for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function fillVersions() {
+    const list = state.versions.filter(v => v.products[state.product]);
+    sel.textContent = "";
+    if (!list.length) {
+      sel.appendChild(el("option", "No releases yet"));
+      sel.disabled = true;
+      installBtn.disabled = true;
+      meta.textContent = "";
+      return;
+    }
+    const latest = list.find(v => !v.prerelease) || list[0];
+    for (const v of list) {
+      let label = "v" + v.version;
+      if (v === latest) label += " (latest)";
+      else if (v.prerelease) label += " (pre-release)";
+      if (v.date) label += " - " + v.date;
+      sel.appendChild(el("option", label, { value: v.tag }));
+    }
+    sel.value = latest.tag;
+    sel.disabled = false;
+    showVersion();
+  }
+
+  function showVersion() {
+    const v = state.versions.find(x => x.tag === sel.value);
+    const p = v && v.products[state.product];
+    meta.textContent = "";
+    if (!p) {
+      installBtn.disabled = true;
+      return;
+    }
+    installer.manifest = p.manifest;
+    installer.setAttribute("manifest", p.manifest);
+    installBtn.disabled = false;
+    meta.appendChild(el("span", fmtSize(p.bytes)));
+    const notes = el("a", "Release notes", { href: v.notes });
+    meta.appendChild(notes);
+    const dl = el("a", "Download the .bin", { href: p.file, download: "" });
+    meta.appendChild(dl);
+    if (v.prerelease) meta.appendChild(el("span", "Pre-release: may be unfinished"));
+  }
+
+  document.querySelectorAll(".device").forEach(b => {
+    b.addEventListener("click", () => {
+      state.product = b.dataset.product;
+      document.querySelectorAll(".device").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+      fillVersions();
+    });
+  });
+  sel.addEventListener("change", showVersion);
+
+  fetch("versions.json", { cache: "no-cache" })
+    .then(r => (r.ok ? r.json() : { versions: [] }))
+    .then(d => {
+      state.versions = d.versions || [];
+      state.repo = d.repo || "";
+      if (state.repo) {
+        const links = document.getElementById("repoLinks");
+        links.textContent = "";
+        links.appendChild(el("a", "Source code", { href: "https://github.com/" + state.repo }));
+        links.appendChild(document.createTextNode(" - "));
+        links.appendChild(el("a", "All releases", { href: "https://github.com/" + state.repo + "/releases" }));
+        links.appendChild(document.createTextNode(" - MIT License."));
+      }
+      fillVersions();
+    })
+    .catch(() => {
+      state.versions = [];
+      fillVersions();
+    });
+</script>
+</body>
+</html>

@@ -65,16 +65,17 @@ See [docs/HARDWARE.md](docs/HARDWARE.md) for the full pin map.
 
 ## Flash it in 2 minutes
 
-Each [release](https://github.com/juricallo44-lang/PocketLumeOS/releases) has a
-single **`PocketlumeOS_ES3C35P.bin`**. It contains the bootloader, the partition
-table and the app together.
+**Easiest: the [PocketlumeOS web flasher](https://juricallo44-lang.github.io/PocketLumeOS/).**
+Open it in Chrome or Edge on a computer, pick **Phone** or **Camera node** and a
+version (the latest is selected), plug the board in and click **Connect**. When
+it asks "Erase device?", tick it for a first install and leave it unticked for
+an update, so your settings and messages stay. It uses
+[ESP Web Tools](https://esphome.github.io/esp-web-tools/).
 
-**In the browser (Chrome or Edge):**
-
-1. Open the [Espressif web flasher](https://espressif.github.io/esptool-js/) and
-   click **Connect**, then pick the board's USB port.
-2. Set **Flash Address** to `0x0`, choose `PocketlumeOS_ES3C35P.bin`, then click **Program**.
-3. Press **RESET** on the board.
+Each [release](https://github.com/juricallo44-lang/PocketLumeOS/releases) also has
+the files to flash by hand: **`PocketlumeOS_ES3C35P.bin`** for the phone and
+**`PocketlumeOS_CameraNode.bin`** for a camera node. Each one contains the
+bootloader, the partition table and the app, and goes to address `0x0`.
 
 **From a terminal:**
 
@@ -111,6 +112,21 @@ pio device monitor         # watch the serial log (115200 baud)
 
 The first build takes a few minutes while PlatformIO downloads the ESP32
 toolchain. After that, builds are incremental.
+
+## Making a release
+
+Push a version tag:
+
+```bash
+git tag v1.12.0
+git push origin v1.12.0
+```
+
+GitHub Actions then runs the tests, builds the phone and camera node firmware
+with that version stamped in (About shows it), publishes a release with both
+`.bin` files, and adds the version to the web flasher. A tag with a dash, such
+as `v1.13.0-beta.1`, becomes a pre-release. Builds made without a tag show the
+`git describe` version, for example `1.12.0-3-gab12cd3`.
 
 ## First boot checklist
 

@@ -1,0 +1,62 @@
+# The web flasher on GitHub Pages: web/ plus the firmware of the latest
+# releases (served from the site, because ESP Web Tools fetches them from the
+# browser and release downloads have no CORS headers). Runs after every
+# release (called by release.yml), when web/ changes, or by hand.
+name: Web flasher
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "scripts/flasher_site.py"
+      - ".github/workflows/pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the release firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 30 \
+            --json tagName,name,isDraft,isPrerelease,publishedAt > releases.json
+          for tag in $(jq -r '.[] | select(.isDraft | not) | .tagName' releases.json); do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "assets/$tag" \
+              --pattern 'PocketlumeOS_*.bin' || echo "no firmware in $tag"
+          done
+
+      - name: Build the site
+        run: |
+          python3 scripts/flasher_site.py --web web --releases releases.json \
+            --assets assets --out _site --repo "$GITHUB_REPOSITORY"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

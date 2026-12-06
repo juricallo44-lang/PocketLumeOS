@@ -1,0 +1,77 @@
+# Push a version tag (git tag v1.12.0 && git push origin v1.12.0) to publish a
+# release: the tests run, both firmwares are built with that version stamped
+# in, the release gets the merged images (flash at 0x0), and the web flasher
+# on GitHub Pages is rebuilt. A tag with a dash (v1.13.0-beta.1) becomes a
+# pre-release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'camera_node/platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Unit tests (host)
+        run: pio test -e native
+
+      - name: Build both firmwares
+        env:
+          PL_VERSION: ${{ github.ref_name }}
+        run: |
+          pio run -e es3c35p
+          pio run -d camera_node
+
+      - name: Collect the release files
+        run: |
+          mkdir dist
+          cp .pio/build/es3c35p/PocketlumeOS.factory.bin dist/PocketlumeOS_ES3C35P.bin
+          cp camera_node/.pio/build/camera_node/firmware.factory.bin dist/PocketlumeOS_CameraNode.bin
+          (cd dist && sha256sum *.bin > SHA256SUMS.txt)
+          ls -l dist
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            **Install from the browser:** https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+
+            Or flash by hand at address `0x0`:
+            - Phone (ES3C35P): `esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_ES3C35P.bin`
+            - Camera node: `esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_CameraNode.bin`
+
+  flasher:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
