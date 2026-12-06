@@ -179,6 +179,10 @@ struct EncJob {
 QueueHandle_t g_encReq = nullptr;
 std::atomic<bool> g_encBusy{false};
 std::atomic<bool> g_encReady{false};
+// Stream statistics, logged every 5 s: capture and encode times from the
+// encoder task, send times (first chunk to ack) and ack hints from the loop.
+std::atomic<uint32_t> g_statCapMs{0}, g_statEncMs{0}, g_statEncN{0};
+uint32_t g_statSendMs = 0, g_statAcks = 0, g_statSlow = 0, g_statBad = 0, g_statAt = 0;
 uint8_t *g_encBuf = nullptr;
 size_t g_encLen = 0;
 bool g_encSnapshot = false;
@@ -466,11 +470,13 @@ void encTask(void *) {
       if (s->set_vflip) s->set_vflip(s, vflip ? 1 : 0);
       if (s->set_hmirror) s->set_hmirror(s, mirror ? 1 : 0);
     }
+    uint32_t tCap = millis();
     camera_fb_t *fb = s ? esp_camera_fb_get() : nullptr;
     for (; settle > 0 && fb; --settle) {
       esp_camera_fb_return(fb);
       fb = esp_camera_fb_get();
     }
+    uint32_t tEnc = millis();
     uint8_t *out = nullptr;
     size_t len = 0;
     Res outRes = sensorRes(j.res) == cur ? j.res : cur; // a failed restart keeps the old size
@@ -500,6 +506,12 @@ void encTask(void *) {
       }
     } else if (ok) {
       ok = frame2jpg(src, j.quality, &out, &len);
+    }
+    if (!j.snapshot) {
+      uint32_t done = millis();
+      g_statCapMs += tEnc - tCap;
+      g_statEncMs += done - tEnc;
+      ++g_statEncN;
     }
     if (fb) esp_camera_fb_return(fb);
     if (!ok && out) {
@@ -681,7 +693,12 @@ void onFrameAck(int di, const FrameAck &a, uint32_t now) {
     if (!g_streaming) stopViewer("snapshot done");
     return;
   }
-  g_rate.onAck(now - (g_out.firstTx ? g_out.firstTx : now), a.ok != 0, a.hint == (uint8_t)AckHint::SlowDown);
+  uint32_t sendMs = now - (g_out.firstTx ? g_out.firstTx : now);
+  g_statSendMs += sendMs;
+  ++g_statAcks;
+  if (a.hint == (uint8_t)AckHint::SlowDown) ++g_statSlow;
+  if (!a.ok) ++g_statBad;
+  g_rate.onAck(sendMs, a.ok != 0, a.hint == (uint8_t)AckHint::SlowDown);
   finishFrame();
 }
 
@@ -1016,6 +1033,22 @@ void setup() {
   Serial.printf("node: %s (%s), %d paired device(s), searching for PocketlumeOS devices\n", g_name, m, g_nTrusted);
 }
 
+void statsTick(uint32_t now) {
+  if (!g_streaming) {
+    g_statAt = now;
+    return;
+  }
+  if ((int32_t)(now - g_statAt) < 5000) return;
+  g_statAt = now;
+  uint32_t n = g_statEncN.exchange(0), cap = g_statCapMs.exchange(0), enc = g_statEncMs.exchange(0);
+  Serial.printf("stats: %lu frames encoded (capture %lu ms, encode %lu ms avg), %lu acked (send %lu ms avg, %lu slow-down, "
+                "%lu failed), quality %u, fps limit %u\n",
+                (unsigned long)n, (unsigned long)(n ? cap / n : 0), (unsigned long)(n ? enc / n : 0),
+                (unsigned long)g_statAcks, (unsigned long)(g_statAcks ? g_statSendMs / g_statAcks : 0),
+                (unsigned long)g_statSlow, (unsigned long)g_statBad, (unsigned)g_rate.quality(), (unsigned)g_rate.fps());
+  g_statSendMs = g_statAcks = g_statSlow = g_statBad = 0;
+}
+
 void loop() {
   // wait for a packet (short when chunks are waiting to go out)
   TickType_t wait = (g_out.jpg && g_out.sending) ? 1 : pdMS_TO_TICKS(5);
@@ -1031,5 +1064,6 @@ void loop() {
   devicesTick(now);
   streamTick(now);
   radioTick();
+  statsTick(now);
   ledTick(now);
 }
