@@ -16,6 +16,9 @@ enum class IconId : uint8_t {
   // weather
   WxClearDay, WxClearNight, WxPartlyDay, WxPartlyNight, WxCloudy, WxFog, WxDrizzle, WxRain, WxSnow, WxShowers,
   WxThunder,
+  // music player
+  Shuffle, Repeat, RepeatOne, Heart, HeartFilled, More, Queue, Sliders, Disc, Playlist, Radio, Lyrics, Visualizer,
+  Timer, Folder, Back, Grid, List, Sort, Plus, Info, Tag, Prev, Next, Play, Pause,
   Count
 };
 

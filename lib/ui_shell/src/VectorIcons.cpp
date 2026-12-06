@@ -100,6 +100,32 @@ ICON(wSnow, U, 0, -6, 15, W, 3, L, 16, 34, 16, 42, L, 12, 38, 20, 38, L, 32, 34,
 ICON(wShowers, W, 3, C, 15, 14, 6, L, 15, 4, 15, 6, L, 5, 14, 7, 14, L, 8, 7, 10, 9, W, 4, U, 4, -2, 13, L, 22, 37, 19, 44,
      L, 31, 37, 28, 44);
 ICON(wThunder, U, 0, -6, 15, G, 6, 26, 30, 18, 40, 23, 40, 20, 47, 30, 36, 25, 36);
+// music player (shuffle, folder and info reuse iShuffle, iFiles and iInfo)
+ICON(mRepeat, P, 3, 10, 26, 10, 14, 36, 14, P, 3, 31, 9, 36, 14, 31, 19, P, 3, 38, 22, 38, 34, 12, 34, P, 3, 17, 29, 12,
+     34, 17, 39);
+ICON(mRepeatOne, P, 3, 10, 26, 10, 14, 36, 14, P, 3, 31, 9, 36, 14, 31, 19, P, 3, 38, 22, 38, 34, 12, 34, P, 3, 17, 29,
+     12, 34, 17, 39, W, 3, L, 24, 19, 24, 29, L, 21, 21, 24, 19);
+ICON(mHeart, A, 17, 17, 9, 140, 340, A, 31, 17, 9, 200, 40, L, 10, 23, 24, 39, L, 38, 23, 24, 39);
+ICON(mHeartFilled, D, 17, 17, 9, D, 31, 17, 9, G, 3, 9, 21, 39, 21, 24, 39);
+ICON(mMore, D, 24, 11, 3, D, 24, 24, 3, D, 24, 37, 3);
+ICON(mQueue, L, 7, 13, 31, 13, L, 7, 24, 31, 24, L, 7, 35, 22, 35, G, 3, 29, 29, 29, 41, 40, 35);
+ICON(mSliders, L, 7, 13, 41, 13, L, 7, 24, 41, 24, L, 7, 35, 41, 35, D, 16, 13, 4, D, 31, 24, 4, D, 21, 35, 4);
+ICON(mDisc, C, 24, 24, 17, C, 24, 24, 5, W, 3, A, 24, 24, 11, 200, 260);
+ICON(mPlaylist, L, 6, 12, 30, 12, L, 6, 21, 30, 21, L, 6, 30, 20, 30, L, 37, 15, 37, 36, L, 37, 15, 43, 18, C, 33, 36, 4);
+ICON(mRadio, R, 6, 18, 36, 22, 5, C, 17, 29, 5, L, 28, 25, 36, 25, L, 28, 32, 36, 32, L, 12, 18, 34, 8);
+ICON(mLyrics, D, 16, 19, 6, G, 3, 10, 21, 22, 21, 12, 34, D, 32, 19, 6, G, 3, 26, 21, 38, 21, 28, 34);
+ICON(mViz, W, 5, L, 10, 30, 10, 40, L, 19, 16, 19, 40, L, 28, 24, 28, 40, L, 37, 8, 37, 40);
+ICON(mTimer, C, 24, 27, 15, L, 24, 27, 24, 18, L, 19, 6, 29, 6, L, 24, 6, 24, 12);
+ICON(mBack, P, 3, 30, 8, 14, 24, 30, 40);
+ICON(mGrid, R, 7, 7, 14, 14, 3, R, 27, 7, 14, 14, 3, R, 7, 27, 14, 14, 3, R, 27, 27, 14, 14, 3);
+ICON(mList, D, 9, 13, 2, L, 16, 13, 40, 13, D, 9, 24, 2, L, 16, 24, 40, 24, D, 9, 35, 2, L, 16, 35, 40, 35);
+ICON(mSort, L, 14, 8, 14, 40, P, 3, 8, 34, 14, 40, 20, 34, L, 32, 8, 32, 40, P, 3, 26, 14, 32, 8, 38, 14);
+ICON(mPlus, L, 24, 9, 24, 39, L, 9, 24, 39, 24);
+ICON(mTag, Q, 5, 6, 6, 24, 6, 42, 24, 24, 42, 6, 24, C, 15, 15, 3);
+ICON(mPrev, G, 3, 35, 10, 35, 38, 16, 24, W, 5, L, 12, 10, 12, 38);
+ICON(mNext, G, 3, 13, 10, 13, 38, 32, 24, W, 5, L, 36, 10, 36, 38);
+ICON(mPlay, G, 3, 15, 8, 15, 40, 39, 24);
+ICON(mPause, F, 12, 9, 8, 30, 2, F, 28, 9, 8, 30, 2);
 
 const int16_t *const kPrograms[(int)IconId::Count] = {
     iPhone, iMessages, iSun, iNews, iClock, iCalc, iNotes, iFiles, iCalendar, iContacts, iMail, iBrowser,
@@ -108,6 +134,8 @@ const int16_t *const kPrograms[(int)IconId::Count] = {
     iTrain, iBolt, i2048, iMusic, iPhotos, iCamera, iGear, iInfo,
     iLock, iMic, iStar, iPin, iSearch, iPerson, iSpeaker, iWifi, wClearDay, iMoon,
     wClearDay, wClearNight, wPartlyDay, wPartlyNight, wCloudy, wFog, wDrizzle, wRain, wSnow, wShowers, wThunder,
+    iShuffle, mRepeat, mRepeatOne, mHeart, mHeartFilled, mMore, mQueue, mSliders, mDisc, mPlaylist, mRadio, mLyrics,
+    mViz, mTimer, iFiles, mBack, mGrid, mList, mSort, mPlus, iInfo, mTag, mPrev, mNext, mPlay, mPause,
 };
 
 // ---------------------------------------------------------------- renderer
@@ -116,7 +144,7 @@ struct CacheEntry {
   uint8_t size;
   lv_img_dsc_t dsc;
 };
-constexpr int kCacheMax = 160;
+constexpr int kCacheMax = 320; // a full cache returns no icon, so leave room for the music icons
 CacheEntry *s_cache = nullptr;
 int s_cacheCount = 0;
 lv_obj_t *s_canvas = nullptr;
