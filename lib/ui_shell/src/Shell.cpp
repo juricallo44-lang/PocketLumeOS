@@ -1,7 +1,10 @@
 #include "Shell.h"
 
 #include <Arduino.h>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #include <esp_task_wdt.h>
+#include <esp_wifi.h>
 #include <lvgl.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +19,9 @@
 #include "HomeBar.h"
 #include "Keyboard.h"
 #include "Launcher.h"
+#include "LedHal.h"
 #include "LedService.h"
+#include "board_pins.h"
 #include "LockScreen.h"
 #include "Log.h"
 #include "MessageStores.h"
@@ -355,43 +360,37 @@ void handle(UiEvent &ev) {
     if (!s_locked) Toast::info("Time for a glass of water");
     break;
   case EventType::ButtonHome:
-    if (Display::screenOff() || s_dimmed) {
-      Shell::wake();
-    } else if (!s_locked && !s_callBypass && !Overlays::active() && !Onboarding::active()) {
-      bool wasHome = AppManager::atHome() && !Recents::isOpen() && !ControlCenter::isOpen();
-      if (Recents::isOpen()) Recents::close();
-      if (ControlCenter::isOpen()) ControlCenter::close();
-      Ui::closeAllModals();
-      Keyboard::hide();
-      AppManager::goHome();
-      if (wasHome) Launcher::showPage(0, true);
-    }
-    EventBus::release(ev);
-    return;
   case EventType::ButtonLock:
-    if (Display::screenOff()) {
-      Shell::wake();
-    } else if (!Overlays::active()) {
-      if (!Onboarding::active() && !s_callBypass) Shell::lockNow();
-      Shell::sleepScreen();
-    }
+    if (millis() > 3000) Shell::powerOffDeepSleep();
     EventBus::release(ev);
     return;
-  case EventType::AutolockDim:
-    if (!Display::screenOff() && !Overlays::active()) {
+  case EventType::AutolockDim: {
+    uint16_t secs = Settings::get().autolock;
+    uint32_t limit = (uint32_t)secs * 1000u;
+    if (s_locked && limit > 15000) limit = 15000;
+    uint32_t lead = limit <= 15000 ? 3000 : 10000;
+    uint32_t idle = millis() - Display::lastTouchMs();
+    if (secs != 0 && !Display::screenOff() && !Overlays::active() && !Display::touchPressed() && idle + lead >= limit) {
       s_dimmed = true;
       s_dimTouch = Display::lastTouchMs();
       Display::fadeBacklight(20, 400);
     }
     EventBus::release(ev);
     return;
-  case EventType::AutolockLock:
-    if (!Overlays::active() && ChatService::callState() == ChatService::CallState::Idle && !SipService::busy()) {
+  }
+  case EventType::AutolockLock: {
+    uint16_t secs = Settings::get().autolock;
+    uint32_t limit = (uint32_t)secs * 1000u;
+    if (s_locked && limit > 15000) limit = 15000;
+    uint32_t idle = millis() - Display::lastTouchMs();
+    if (secs != 0 && !Overlays::active() && !Display::touchPressed() && idle >= limit &&
+        ChatService::callState() == ChatService::CallState::Idle && !SipService::busy()) {
       if (!Onboarding::active()) Shell::lockNow();
       Shell::sleepScreen();
     }
     EventBus::release(ev);
     return;
+  }
   case EventType::CallRing: {
     const PeerInfo *p = static_cast<const PeerInfo *>(ev.payload);
     if (p) {
@@ -585,6 +584,7 @@ bool locked() { return s_locked; }
 
 void wake() {
   bool wasOff = Display::screenOff();
+  Display::noteActivity();
   Display::setScreenOff(false);
   s_dimmed = false;
   Display::fadeBacklight(Settings::get().bright, wasOff ? 250 : 150);
@@ -596,6 +596,29 @@ void sleepScreen() {
   s_dimmed = false;
   Display::fadeBacklight(0, 200);
   Display::setScreenOff(true);
+}
+
+void powerOffDeepSleep() {
+  Log::printf("power: entering true deep sleep (press BOOT to wake)\n");
+  Keyboard::hide();
+  AudioService::stop();
+  pinMode(AMP_EN, OUTPUT);
+  digitalWrite(AMP_EN, AMP_OFF_LEVEL);
+  LedHal::set(0, 0, 0);
+  Display::setBacklight(0);
+  ledcDetach(LCD_BL);
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, LOW);
+  esp_wifi_stop();
+  Serial.flush();
+  // Wait for BOOT button release so it doesn't wake immediately
+  uint32_t waitStart = millis();
+  while (digitalRead(BOOT_BTN) == LOW && millis() - waitStart < 5000) vTaskDelay(pdMS_TO_TICKS(20));
+  vTaskDelay(pdMS_TO_TICKS(100));
+  rtc_gpio_pullup_en(GPIO_NUM_0);
+  rtc_gpio_pulldown_dis(GPIO_NUM_0);
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+  esp_deep_sleep_start();
 }
 
 } // namespace Shell

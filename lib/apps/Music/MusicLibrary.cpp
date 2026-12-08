@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 
 #include "AudioService.h"
+#include "Log.h"
 #include "Storage.h"
 #include "os_logic/mp3meta.h"
 
@@ -141,10 +142,42 @@ bool probeFile(const char *path, uint32_t size, Track &t) {
   return true;
 }
 
-int cmpTitle(const void *a, const void *b) {
-  const Track *x = static_cast<const Track *>(a), *y = static_cast<const Track *>(b);
-  int r = strcasecmp(x->title, y->title);
-  return r ? r : strcmp(x->path, y->path);
+int cmpTrack(const Track &x, const Track &y) {
+  int r = strcasecmp(x.title, y.title);
+  return r ? r : strcmp(x.path, y.path);
+}
+
+// Iterative heapsort: O(N log N) worst-case, O(1) stack (never overflows on
+// 484-byte Track structs), and yields periodically to feed IDLE0 watchdog.
+void sortTracks(Track *arr, int n) {
+  if (n <= 1) return;
+  Track *tmp = static_cast<Track *>(heap_caps_malloc(sizeof(Track), MALLOC_CAP_SPIRAM));
+  if (!tmp) return;
+  auto swapAt = [&](int i, int j) {
+    *tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = *tmp;
+  };
+  int ops = 0;
+  auto siftDown = [&](int start, int end) {
+    int root = start;
+    while (root * 2 + 1 <= end) {
+      int child = root * 2 + 1;
+      int sw = root;
+      if (cmpTrack(arr[sw], arr[child]) < 0) sw = child;
+      if (child + 1 <= end && cmpTrack(arr[sw], arr[child + 1]) < 0) sw = child + 1;
+      if (sw == root) return;
+      swapAt(root, sw);
+      root = sw;
+      if ((++ops & 31) == 0) vTaskDelay(1);
+    }
+  };
+  for (int start = (n - 2) / 2; start >= 0; --start) siftDown(start, n - 1);
+  for (int end = n - 1; end > 0; --end) {
+    swapAt(end, 0);
+    siftDown(0, end - 1);
+  }
+  heap_caps_free(tmp);
 }
 
 // System folders and the folders the OS keeps its own files in
@@ -209,6 +242,7 @@ void walk(const char *dir, int depth) {
       Storage::unlock();
       if (ok && probeFile(p, (uint32_t)st.st_size, s_stage[s_stageN])) ++s_stageN;
       s_examined.fetch_add(1);
+      vTaskDelay(1);
     }
   }
   Storage::lock();
@@ -222,13 +256,16 @@ void walk(const char *dir, int depth) {
 }
 
 void scanTask(void *) {
+  Log::printf("music: scan start");
   for (int r = 0; r < 2; ++r) {
     if (r == 0 && !Storage::sdMounted()) continue;
     walk(kRoots[r], 0);
     vTaskDelay(1);
   }
-  if (s_stageN > 1) qsort(s_stage, (size_t)s_stageN, sizeof(Track), cmpTitle);
+  Log::printf("music: walk done (%d tracks), sorting...", s_stageN);
+  sortTracks(s_stage, s_stageN);
   vTaskDelay(1);
+  Log::printf("music: scan done (%d tracks)", s_stageN);
   s_scan.store(kDone);
   vTaskDelete(nullptr);
 }

@@ -7,6 +7,7 @@
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
 #include <esp_http_client.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -35,11 +36,13 @@ constexpr const char *kAppsDataDir = FS_ROOT "/apps/data";
 
 constexpr int kMaxCatalog = 32;
 constexpr int kMaxInstalled = 32;
+constexpr int kMaxBins = 32;
 constexpr int kMaxCards = 48;
 constexpr int kMaxPads = 16;
 constexpr int kMaxItems = 24;
+constexpr size_t kMaxOtaSlotBytes = 0x430000; // 4.18 MB app0/app1 in partitions_16mb_factory.csv
 
-enum Tab : int { TabBrowse = 0, TabInstalled, TabUpdates };
+enum Tab : int { TabBrowse = 0, TabInstalled, TabSdBin, TabUpdates };
 
 struct StoreEntry {
   char id[40];
@@ -51,7 +54,14 @@ struct StoreEntry {
   char url[224];
 };
 
-// ------------------------------------------------------------------ semver helper
+struct BinEntry {
+  char path[256];
+  char name[96];
+  char folder[48];
+  uint32_t size;
+};
+
+// ------------------------------------------------------------------ helpers
 void parseSemver(const char *s, int &maj, int &min, int &pat) {
   maj = min = pat = 0;
   if (!s) return;
@@ -85,8 +95,25 @@ void appDataPath(const char *id, char *out, size_t cap) {
   snprintf(out, cap, "%s/%s.json", kAppsDataDir, id);
 }
 
-// ------------------------------------------------------------------ shared OTA state
-// Lives at file scope so the OTA task (Core 0, internal stack) can never dangle.
+void fmtBytes(uint32_t bytes, char *out, size_t cap) {
+  if (bytes >= 1024u * 1024u)
+    snprintf(out, cap, "%.2f MB", bytes / (1024.0 * 1024.0));
+  else
+    snprintf(out, cap, "%lu KB", (unsigned long)((bytes + 1023u) / 1024u));
+}
+
+lv_obj_t *makeCard(lv_obj_t *parent, lv_coord_t padRow = 6) {
+  lv_obj_t *c = Ui::card(parent);
+  lv_obj_set_width(c, lv_pct(100));
+  lv_obj_set_height(c, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(c, padRow, 0);
+  lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  return c;
+}
+
+// ------------------------------------------------------------------ shared OTA / SD flash state
+// Lives at file scope so the Core 0 flashing task (internal stack) can never dangle.
 enum class OtaState : int { Idle = 0, Running, Done, Error };
 
 struct OtaShared {
@@ -94,7 +121,8 @@ struct OtaShared {
   std::atomic<int> pct{0};
   std::atomic<uint32_t> doneKb{0};
   std::atomic<uint32_t> totalKb{0};
-  char url[256] = {0};
+  char source[256] = {0}; // URL for HTTP OTA, or VFS path for SD .bin flash
+  char label[64] = {0};
   char err[128] = {0};
 };
 
@@ -120,9 +148,9 @@ void otaFail(const char *msg) {
   Log::printf("ota: error: %s", msg);
 }
 
-void otaTask(void *) {
+void otaHttpTask(void *) {
   char curUrl[384];
-  strlcpy(curUrl, s_ota.url, sizeof(curUrl));
+  strlcpy(curUrl, s_ota.source, sizeof(curUrl));
   OtaRedir *redir = static_cast<OtaRedir *>(heap_caps_calloc(1, sizeof(OtaRedir), MALLOC_CAP_SPIRAM));
   uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(2048, MALLOC_CAP_SPIRAM));
   if (!redir || !buf) {
@@ -137,7 +165,6 @@ void otaTask(void *) {
   int status = 0;
   int64_t contentLen = -1;
 
-  // Follow up to 5 redirects (GitHub Releases -> objects.githubusercontent.com)
   for (int hop = 0; hop < 5; ++hop) {
     redir->loc[0] = 0;
     esp_http_client_config_t cfg = {};
@@ -218,7 +245,7 @@ void otaTask(void *) {
         if (p > 100) p = 100;
         s_ota.pct.store(p);
       }
-      vTaskDelay(1); // feed watchdog
+      vTaskDelay(1);
     }
   }
 
@@ -229,7 +256,7 @@ void otaTask(void *) {
 
   s_ota.pct.store(100);
   s_ota.state.store((int)OtaState::Done);
-  Log::printf("ota: update complete, reboot pending");
+  Log::printf("ota: HTTP update complete, reboot pending");
 
 cleanup:
   if (client) {
@@ -241,27 +268,143 @@ cleanup:
   vTaskDelete(nullptr);
 }
 
+void sdFlashTask(void *) {
+  char path[256];
+  strlcpy(path, s_ota.source, sizeof(path));
+  uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(4096, MALLOC_CAP_SPIRAM));
+  if (!buf) {
+    otaFail("Out of memory");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  int64_t sz = Storage::fileSize(path);
+  if (sz < 4096 || (size_t)sz > kMaxOtaSlotBytes) {
+    free(buf);
+    otaFail("Invalid .bin size (must be 4 KB - 4.1 MB)");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  Storage::lock();
+  FILE *f = fopen(path, "rb");
+  uint8_t hdr[40] = {0};
+  size_t hn = f ? fread(hdr, 1, sizeof(hdr), f) : 0;
+  if (f) fseek(f, 0, SEEK_SET);
+  Storage::unlock();
+
+  if (!f) {
+    free(buf);
+    otaFail("Could not open .bin file");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  // Validate ESP32 app image header (0xE9 at offset 0) and esp_app_desc_t magic (0xABCD5432 at 0x20).
+  // This rejects merged .factory.bin files (which have bootloader at 0x0) and corrupt files.
+  uint32_t appMagic = (uint32_t)hdr[32] | ((uint32_t)hdr[33] << 8) | ((uint32_t)hdr[34] << 16) | ((uint32_t)hdr[35] << 24);
+  if (hn < 36 || hdr[0] != 0xE9 || appMagic != 0xABCD5432u) {
+    Storage::lock();
+    fclose(f);
+    Storage::unlock();
+    free(buf);
+    otaFail("Not an ESP32 app .bin (do not use .factory.bin)");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  s_ota.totalKb.store((uint32_t)(sz / 1024));
+  if (!Update.begin((size_t)sz, U_FLASH)) {
+    Storage::lock();
+    fclose(f);
+    Storage::unlock();
+    free(buf);
+    otaFail(Update.errorString());
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  uint32_t written = 0;
+  bool ok = true;
+  while (written < (uint32_t)sz) {
+    Storage::lock();
+    size_t r = fread(buf, 1, 4096, f);
+    Storage::unlock();
+    if (r == 0) {
+      ok = false;
+      otaFail("Read error from SD card");
+      break;
+    }
+    size_t w = Update.write(buf, r);
+    if (w != r) {
+      ok = false;
+      otaFail(Update.errorString());
+      break;
+    }
+    written += (uint32_t)w;
+    s_ota.doneKb.store(written / 1024u);
+    int p = (int)((int64_t)written * 100 / sz);
+    if (p > 100) p = 100;
+    s_ota.pct.store(p);
+    vTaskDelay(1);
+  }
+
+  Storage::lock();
+  fclose(f);
+  Storage::unlock();
+  free(buf);
+
+  if (!ok) {
+    Update.abort();
+    vTaskDelete(nullptr);
+    return;
+  }
+  if (!Update.end(true)) {
+    otaFail(Update.errorString());
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  s_ota.pct.store(100);
+  s_ota.state.store((int)OtaState::Done);
+  Log::printf("ota: SD .bin flash complete, reboot pending");
+  vTaskDelete(nullptr);
+}
+
 // ------------------------------------------------------------------ AppStoreApp
 class AppStoreApp : public AppBase {
 public:
   AppId id() const override { return AppId::AppStore; }
   const char *title() const override { return "App Store"; }
 
-  void onCreate(lv_obj_t *root, const Intent &) override {
+  void onCreate(lv_obj_t *root, const Intent &in) override {
     root_ = root;
     Storage::mkdirs(kAppsDir);
     Storage::mkdirs(kAppsDataDir);
     catalog_ = static_cast<StoreEntry *>(heap_caps_calloc(kMaxCatalog, sizeof(StoreEntry), MALLOC_CAP_SPIRAM));
     installed_ = static_cast<StoreEntry *>(heap_caps_calloc(kMaxInstalled, sizeof(StoreEntry), MALLOC_CAP_SPIRAM));
+    bins_ = static_cast<BinEntry *>(heap_caps_calloc(kMaxBins, sizeof(BinEntry), MALLOC_CAP_SPIRAM));
     scanInstalled();
+    scanSdBins();
+    if (intentIs(in, "flash_bin") && in.str[0]) tab_ = TabSdBin;
     buildShell();
     timer_ = lv_timer_create([](lv_timer_t *t) { static_cast<AppStoreApp *>(t->user_data)->tick(); }, 250, this);
-    fetchCatalog();
+    if (tab_ == TabBrowse) fetchCatalog();
+    if (intentIs(in, "flash_bin") && in.str[0]) promptFlashBinPath(in.str);
+  }
+
+  void onIntent(const Intent &in) override {
+    if (intentIs(in, "flash_bin") && in.str[0]) {
+      running_ = false;
+      tab_ = TabSdBin;
+      scanSdBins();
+      buildShell();
+      promptFlashBinPath(in.str);
+    }
   }
 
   void onDestroy() override {
     lv_async_call_cancel(asyncRebuild, this);
-    lv_async_call_cancel(asyncReboot, this);
     if (timer_) lv_timer_del(timer_);
     timer_ = nullptr;
     cancelReqs();
@@ -274,11 +417,15 @@ public:
       free(installed_);
       installed_ = nullptr;
     }
+    if (bins_) {
+      free(bins_);
+      bins_ = nullptr;
+    }
   }
 
   bool onBack() override {
     if (s_ota.state.load() == (int)OtaState::Running) {
-      Toast::info("Update in progress - please wait");
+      Toast::info("Flashing in progress - please wait");
       return true;
     }
     if (running_) {
@@ -387,7 +534,6 @@ private:
     lv_async_call(asyncRebuild, this);
   }
   static void asyncRebuild(void *ud) { static_cast<AppStoreApp *>(ud)->rebuild(); }
-  static void asyncReboot(void *) { esp_restart(); }
 
   // ------------------------------------------------------------------ shell UI
   void buildShell() {
@@ -406,26 +552,22 @@ private:
     lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_all(wrap, 0, 0);
     lv_obj_set_style_pad_top(wrap, 6, 0);
-    lv_obj_set_style_pad_row(wrap, 2, 0);
+    lv_obj_set_style_pad_row(wrap, 4, 0);
     lv_obj_set_flex_align(wrap, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    static const char *const kTabs[] = {"Browse", "Installed", "Updates"};
-    lv_obj_t *tabs = Ui::tabs(wrap, kTabs, 3, tab_,
+    static const char *const kTabs[] = {"Browse", "Apps", "SD .bin", "OTA"};
+    lv_obj_t *tabs = Ui::tabs(wrap, kTabs, 4, tab_,
                               [](void *ud, int i) { static_cast<AppStoreApp *>(ud)->setTab(i); }, this);
     lv_obj_set_width(tabs, Ui::kW - 2 * Ui::kPad);
 
-    body_ = Ui::column(wrap, 8);
+    body_ = Ui::column(wrap, 10);
     lv_obj_set_width(body_, lv_pct(100));
     lv_obj_set_flex_grow(body_, 1);
     rebuildBody();
   }
 
   void rebuild() {
-    if (running_) {
-      buildShell();
-      return;
-    }
-    if (!body_) {
+    if (running_ || !body_) {
       buildShell();
       return;
     }
@@ -435,7 +577,9 @@ private:
   void setTab(int t) {
     if (t == tab_) return;
     tab_ = t;
+    if (tab_ == TabBrowse && catalogCount_ == 0 && !catalogLoading_) fetchCatalog();
     if (tab_ == TabInstalled) scanInstalled();
+    if (tab_ == TabSdBin) scanSdBins();
     if (tab_ == TabUpdates && !otaChecked_ && !otaChecking_) checkOta();
     scheduleRebuild();
   }
@@ -445,6 +589,9 @@ private:
       fetchCatalog();
     } else if (tab_ == TabInstalled) {
       scanInstalled();
+      scheduleRebuild();
+    } else if (tab_ == TabSdBin) {
+      scanSdBins();
       scheduleRebuild();
     } else {
       checkOta();
@@ -457,8 +604,22 @@ private:
     lv_obj_scroll_to_y(body_, 0, LV_ANIM_OFF);
     otaBar_ = otaStatusLbl_ = nullptr;
     ctxCount_ = 0;
+
+    // If a flash/OTA is actively running or just finished, show progress card on any tab.
+    int st = s_ota.state.load();
+    if (st == (int)OtaState::Running || st == (int)OtaState::Done) {
+      lv_obj_t *c = makeCard(body_, 8);
+      Ui::labelWrap(c, s_ota.label[0] ? s_ota.label : "Flashing firmware...", Theme::title());
+      otaBar_ = Ui::progressBar(c, lv_pct(100), 14);
+      lv_bar_set_value(otaBar_, s_ota.pct.load(), LV_ANIM_OFF);
+      otaStatusLbl_ = Ui::labelWrap(
+          c, st == (int)OtaState::Done ? "Flash complete! Restarting..." : "Writing to flash...", Theme::small());
+      return;
+    }
+
     switch (tab_) {
     case TabInstalled: buildInstalledTab(); break;
+    case TabSdBin: buildSdBinTab(); break;
     case TabUpdates: buildUpdatesTab(); break;
     default: buildBrowseTab(); break;
     }
@@ -511,14 +672,12 @@ private:
 
   void buildBrowseTab() {
     if (catalogLoading_) {
-      lv_obj_t *c = Ui::card(body_);
-      Ui::labelWrap(c, "Loading PocketlumeOS Store catalog...", Theme::muted());
+      lv_obj_t *c = makeCard(body_);
+      Ui::labelWrap(c, "Loading store catalog...", Theme::muted());
       return;
     }
     if (catalogErr_[0]) {
-      lv_obj_t *c = Ui::card(body_);
-      lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-      lv_obj_set_style_pad_row(c, 8, 0);
+      lv_obj_t *c = makeCard(body_, 8);
       Ui::labelWrap(c, catalogErr_, Theme::error());
       lv_obj_t *b = Ui::button(c, LV_SYMBOL_REFRESH " Try again", true,
                                [](void *ud) { static_cast<AppStoreApp *>(ud)->fetchCatalog(); }, this);
@@ -526,7 +685,7 @@ private:
       return;
     }
     if (catalogCount_ == 0) {
-      lv_obj_t *c = Ui::card(body_);
+      lv_obj_t *c = makeCard(body_);
       Ui::labelWrap(c, "No mini-apps in catalog yet.", Theme::muted());
       return;
     }
@@ -536,28 +695,22 @@ private:
       bool busy = installingId_[0] && strcmp(installingId_, e.id) == 0;
       bool hasUpdate = inst && cmpSemver(inst->version, e.version) < 0;
 
-      lv_obj_t *c = Ui::card(body_);
-      lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-      lv_obj_set_style_pad_row(c, 6, 0);
-
-      lv_obj_t *top = Ui::row(c, 6);
-      lv_obj_set_width(top, lv_pct(100));
-      lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-      Ui::label(top, e.name, Theme::title());
-      char meta[48];
-      snprintf(meta, sizeof(meta), "v%s  [%s]", e.version, e.type);
-      Ui::label(top, meta, Theme::small());
-
+      lv_obj_t *c = makeCard(body_, 4);
+      Ui::labelWrap(c, e.name, Theme::title());
+      char meta[56];
+      snprintf(meta, sizeof(meta), "v%s  \xE2\x80\xA2  %s", e.version, e.type);
+      Ui::labelWrap(c, meta, Theme::small());
       if (e.desc[0]) Ui::labelWrap(c, e.desc, Theme::muted());
 
       lv_obj_t *acts = Ui::row(c, 8);
       lv_obj_set_width(acts, lv_pct(100));
+      lv_obj_set_style_pad_top(acts, 4, 0);
       if (busy) {
         lv_obj_t *b = Ui::button(acts, "Installing...", false, nullptr, nullptr);
         lv_obj_set_flex_grow(b, 1);
       } else if (!inst) {
         RowCtx *rc = allocCtx(i, 0);
-        lv_obj_t *b = Ui::button(acts, LV_SYMBOL_DOWNLOAD " Install", true,
+        lv_obj_t *b = Ui::button(acts, "Install", true,
                                  [](void *ud) {
                                    auto *x = static_cast<RowCtx *>(ud);
                                    x->self->installFromCatalog(x->idx);
@@ -567,7 +720,7 @@ private:
       } else {
         if (hasUpdate) {
           RowCtx *rc = allocCtx(i, 0);
-          lv_obj_t *bu = Ui::button(acts, LV_SYMBOL_DOWNLOAD " Update", true,
+          lv_obj_t *bu = Ui::button(acts, "Update", true,
                                     [](void *ud) {
                                       auto *x = static_cast<RowCtx *>(ud);
                                       x->self->installFromCatalog(x->idx);
@@ -576,7 +729,7 @@ private:
           lv_obj_set_flex_grow(bu, 1);
         }
         RowCtx *ro = allocCtx(i, 1);
-        lv_obj_t *bo = Ui::button(acts, LV_SYMBOL_PLAY " Open", !hasUpdate,
+        lv_obj_t *bo = Ui::button(acts, "Open", !hasUpdate,
                                   [](void *ud) {
                                     auto *x = static_cast<RowCtx *>(ud);
                                     x->self->launchMiniApp(x->self->catalog_[x->idx].id);
@@ -595,8 +748,7 @@ private:
   }
 
   void installFromCatalog(int idx) {
-    if (idx < 0 || idx >= catalogCount_) return;
-    if (installReq_) return;
+    if (idx < 0 || idx >= catalogCount_ || installReq_) return;
     const StoreEntry &e = catalog_[idx];
     if (!e.url[0]) return;
     strlcpy(installingId_, e.id, sizeof(installingId_));
@@ -644,11 +796,8 @@ private:
 
   void buildInstalledTab() {
     if (installedCount_ == 0) {
-      lv_obj_t *c = Ui::card(body_);
-      lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-      lv_obj_set_style_pad_row(c, 8, 0);
-      Ui::labelWrap(c, "No mini-apps installed yet.\nOpen the Browse tab to install apps from PocketlumeOS Store.",
-                    Theme::muted());
+      lv_obj_t *c = makeCard(body_, 8);
+      Ui::labelWrap(c, "No mini-apps installed yet.\nOpen the Browse tab to install apps.", Theme::muted());
       lv_obj_t *b = Ui::button(c, "Browse Store", true,
                                [](void *ud) { static_cast<AppStoreApp *>(ud)->setTab(TabBrowse); }, this);
       lv_obj_set_width(b, lv_pct(100));
@@ -656,22 +805,17 @@ private:
     }
     for (int i = 0; i < installedCount_; ++i) {
       const StoreEntry &e = installed_[i];
-      lv_obj_t *c = Ui::card(body_);
-      lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-      lv_obj_set_style_pad_row(c, 6, 0);
-
-      lv_obj_t *top = Ui::row(c, 6);
-      lv_obj_set_width(top, lv_pct(100));
-      lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-      Ui::label(top, e.name, Theme::title());
-      char meta[48];
-      snprintf(meta, sizeof(meta), "v%s  [%s]", e.version, e.type);
-      Ui::label(top, meta, Theme::small());
+      lv_obj_t *c = makeCard(body_, 4);
+      Ui::labelWrap(c, e.name, Theme::title());
+      char meta[56];
+      snprintf(meta, sizeof(meta), "v%s  \xE2\x80\xA2  %s", e.version, e.type);
+      Ui::labelWrap(c, meta, Theme::small());
 
       lv_obj_t *acts = Ui::row(c, 8);
       lv_obj_set_width(acts, lv_pct(100));
+      lv_obj_set_style_pad_top(acts, 4, 0);
       RowCtx *ro = allocCtx(i, 0);
-      lv_obj_t *bo = Ui::button(acts, LV_SYMBOL_PLAY " Open", true,
+      lv_obj_t *bo = Ui::button(acts, "Open", true,
                                 [](void *ud) {
                                   auto *x = static_cast<RowCtx *>(ud);
                                   x->self->launchMiniApp(x->self->installed_[x->idx].id);
@@ -679,12 +823,150 @@ private:
                                 ro);
       lv_obj_set_flex_grow(bo, 1);
       RowCtx *rd = allocCtx(i, 1);
-      Ui::button(acts, LV_SYMBOL_TRASH " Remove", false,
+      Ui::button(acts, LV_SYMBOL_TRASH, false,
                  [](void *ud) {
                    auto *x = static_cast<RowCtx *>(ud);
                    x->self->removeMiniApp(x->self->installed_[x->idx].id);
                  },
                  rd);
+    }
+  }
+
+  // ------------------------------------------------------------------ SD .bin Launcher
+  void scanDirForBins(const char *dir, const char *label) {
+    if (!bins_ || binCount_ >= kMaxBins || !Storage::isDir(dir)) return;
+    DirEntry *entries = static_cast<DirEntry *>(heap_caps_calloc(64, sizeof(DirEntry), MALLOC_CAP_SPIRAM));
+    if (!entries) return;
+    int n = Storage::listDir(dir, entries, 64);
+    for (int i = 0; i < n && binCount_ < kMaxBins; ++i) {
+      if (entries[i].isDir || !Storage::hasExt(entries[i].name, "bin")) continue;
+      BinEntry &b = bins_[binCount_++];
+      memset(&b, 0, sizeof(b));
+      Storage::joinPath(b.path, sizeof(b.path), dir, entries[i].name);
+      strlcpy(b.name, entries[i].name, sizeof(b.name));
+      strlcpy(b.folder, label, sizeof(b.folder));
+      b.size = entries[i].size;
+    }
+    free(entries);
+  }
+
+  void scanSdBins() {
+    binCount_ = 0;
+    if (!Storage::sdMounted()) return;
+    scanDirForBins(SD_ROOT "/bins", "/sd/bins");
+    scanDirForBins(SD_ROOT "/apps", "/sd/apps");
+    scanDirForBins(SD_ROOT, "/sd");
+  }
+
+  void startSdFlash(const char *path) {
+    if (s_ota.state.load() == (int)OtaState::Running) return;
+    if (!path || !path[0]) return;
+    strlcpy(s_ota.source, path, sizeof(s_ota.source));
+    snprintf(s_ota.label, sizeof(s_ota.label), "Flashing %s", Storage::baseName(path));
+    s_ota.err[0] = 0;
+    s_ota.pct.store(0);
+    s_ota.doneKb.store(0);
+    s_ota.totalKb.store(0);
+    s_ota.state.store((int)OtaState::Running);
+    // CRITICAL: internal RAM stack because Update.write() disables flash cache!
+    BaseType_t ok = xTaskCreatePinnedToCore(sdFlashTask, "sd_flash", 8192, nullptr, 3, nullptr, 0);
+    if (ok != pdPASS) otaFail("Could not start flash task");
+    scheduleRebuild();
+  }
+
+  void promptFlashBinPath(const char *path) {
+    strlcpy(pendingBinPath_, path, sizeof(pendingBinPath_));
+    char msg[192];
+    snprintf(msg, sizeof(msg), "Flash \"%s\" into the other OTA slot and reboot?\n\nUse an ESP32-S3 app .bin (not .factory.bin).",
+             Storage::baseName(path));
+    Ui::confirm("Flash & Boot .bin?", msg, "Flash",
+                [](void *ud) {
+                  auto *s = static_cast<AppStoreApp *>(ud);
+                  s->startSdFlash(s->pendingBinPath_);
+                },
+                this);
+  }
+
+  void buildSdBinTab() {
+    if (s_ota.state.load() == (int)OtaState::Error) {
+      lv_obj_t *ec = makeCard(body_, 6);
+      char errBuf[160];
+      snprintf(errBuf, sizeof(errBuf), "Flash error: %s", s_ota.err);
+      Ui::labelWrap(ec, errBuf, Theme::error());
+    }
+
+    lv_obj_t *info = makeCard(body_, 4);
+    Ui::labelWrap(info, "SD .bin Launcher", Theme::title());
+    Ui::labelWrap(info,
+                  "Put ESP32-S3 app .bin files in /sd or /sd/bins (not .factory.bin).\n"
+                  "To return to PocketlumeOS from ANY .bin: tap RESET, then hold BOOT for 2 seconds.",
+                  Theme::small());
+
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *other = esp_ota_get_next_update_partition(run);
+    esp_app_desc_t desc = {};
+    if (other && esp_ota_get_partition_description(other, &desc) == ESP_OK && desc.project_name[0]) {
+      lv_obj_t *sc = makeCard(body_, 6);
+      char slotTitle[112];
+      snprintf(slotTitle, sizeof(slotTitle), "Other slot (%s): %s %s", other->label, desc.project_name, desc.version);
+      Ui::labelWrap(sc, slotTitle, Theme::text());
+      lv_obj_t *sb = Ui::button(
+          sc, LV_SYMBOL_REFRESH " Boot Other Slot", false,
+          [](void *) {
+            Ui::confirm("Boot other OTA slot?", "Switches immediately to the firmware already in the other OTA slot.",
+                        "Boot",
+                        [](void *) {
+                          const esp_partition_t *r = esp_ota_get_running_partition();
+                          const esp_partition_t *o = esp_ota_get_next_update_partition(r);
+                          if (o && esp_ota_set_boot_partition(o) == ESP_OK) {
+                            esp_restart();
+                          } else {
+                            Toast::error("Could not switch slot");
+                          }
+                        },
+                        nullptr);
+          },
+          nullptr);
+      lv_obj_set_width(sb, lv_pct(100));
+    }
+
+    if (!Storage::sdMounted()) {
+      lv_obj_t *c = makeCard(body_, 8);
+      Ui::labelWrap(c, "No SD card mounted.", Theme::muted());
+      lv_obj_t *b = Ui::button(c, LV_SYMBOL_REFRESH " Remount SD", true,
+                               [](void *ud) {
+                                 Storage::remountSd();
+                                 auto *s = static_cast<AppStoreApp *>(ud);
+                                 s->scanSdBins();
+                                 s->scheduleRebuild();
+                               },
+                               this);
+      lv_obj_set_width(b, lv_pct(100));
+      return;
+    }
+
+    if (binCount_ == 0) {
+      lv_obj_t *c = makeCard(body_);
+      Ui::labelWrap(c, "No .bin files found in /sd, /sd/bins, or /sd/apps.", Theme::muted());
+      return;
+    }
+
+    for (int i = 0; i < binCount_; ++i) {
+      const BinEntry &b = bins_[i];
+      lv_obj_t *c = makeCard(body_, 4);
+      Ui::labelWrap(c, b.name, Theme::text());
+      char sz[24], meta[80];
+      fmtBytes(b.size, sz, sizeof(sz));
+      snprintf(meta, sizeof(meta), "%s  \xE2\x80\xA2  %s", b.folder, sz);
+      Ui::labelWrap(c, meta, Theme::small());
+      RowCtx *rc = allocCtx(i, 0);
+      lv_obj_t *btn = Ui::button(c, LV_SYMBOL_PLAY " Flash & Boot", true,
+                                 [](void *ud) {
+                                   auto *x = static_cast<RowCtx *>(ud);
+                                   x->self->promptFlashBinPath(x->self->bins_[x->idx].path);
+                                 },
+                                 rc);
+      lv_obj_set_width(btn, lv_pct(100));
     }
   }
 
@@ -707,38 +989,27 @@ private:
       Toast::error("Connect to Wi-Fi first");
       return;
     }
-    strlcpy(s_ota.url, otaBinUrl_, sizeof(s_ota.url));
+    strlcpy(s_ota.source, otaBinUrl_, sizeof(s_ota.source));
+    snprintf(s_ota.label, sizeof(s_ota.label), "Installing v%s", otaLatestVer_);
     s_ota.err[0] = 0;
     s_ota.pct.store(0);
     s_ota.doneKb.store(0);
     s_ota.totalKb.store(0);
     s_ota.state.store((int)OtaState::Running);
     // CRITICAL: internal RAM stack because Update.write() disables flash cache!
-    BaseType_t ok = xTaskCreatePinnedToCore(otaTask, "ota_dl", 8192, nullptr, 3, nullptr, 0);
-    if (ok != pdPASS) {
-      otaFail("Could not start OTA task");
-    }
+    BaseType_t ok = xTaskCreatePinnedToCore(otaHttpTask, "ota_dl", 8192, nullptr, 3, nullptr, 0);
+    if (ok != pdPASS) otaFail("Could not start OTA task");
     scheduleRebuild();
   }
 
   void buildUpdatesTab() {
-    lv_obj_t *c = Ui::card(body_);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(c, 6, 0);
-    Ui::label(c, "PocketlumeOS System Update", Theme::title());
+    lv_obj_t *c = makeCard(body_, 6);
+    Ui::labelWrap(c, "System Update", Theme::title());
     char cur[64];
-    snprintf(cur, sizeof(cur), "Installed version: v%s", PL_VERSION);
+    snprintf(cur, sizeof(cur), "Installed: v%s", PL_VERSION);
     Ui::labelWrap(c, cur, Theme::muted());
 
-    int st = s_ota.state.load();
-    if (st == (int)OtaState::Running || st == (int)OtaState::Done) {
-      otaBar_ = Ui::progressBar(c, lv_pct(100), 14);
-      lv_bar_set_value(otaBar_, s_ota.pct.load(), LV_ANIM_OFF);
-      otaStatusLbl_ = Ui::labelWrap(c, st == (int)OtaState::Done ? "Update installed! Restarting..." : "Downloading...",
-                                    Theme::small());
-      return;
-    }
-    if (st == (int)OtaState::Error) {
+    if (s_ota.state.load() == (int)OtaState::Error) {
       char errBuf[160];
       snprintf(errBuf, sizeof(errBuf), "OTA failed: %s", s_ota.err);
       Ui::labelWrap(c, errBuf, Theme::error());
@@ -767,13 +1038,12 @@ private:
     if (cmp < 0)
       snprintf(latestLine, sizeof(latestLine), "Update available: v%s", otaLatestVer_);
     else
-      snprintf(latestLine, sizeof(latestLine), "Up to date (latest: v%s)", otaLatestVer_);
+      snprintf(latestLine, sizeof(latestLine), "Up to date (v%s)", otaLatestVer_);
     Ui::labelWrap(c, latestLine, cmp < 0 ? Theme::accentText() : Theme::success());
     if (otaNotes_[0]) Ui::labelWrap(c, otaNotes_, Theme::small());
 
     char btnTxt[48];
-    snprintf(btnTxt, sizeof(btnTxt), cmp < 0 ? LV_SYMBOL_DOWNLOAD " Install v%s" : LV_SYMBOL_DOWNLOAD " Reinstall v%s",
-             otaLatestVer_);
+    snprintf(btnTxt, sizeof(btnTxt), cmp < 0 ? "Install v%s" : "Reinstall v%s", otaLatestVer_);
     lv_obj_t *b = Ui::button(
         c, btnTxt, cmp < 0,
         [](void *ud) {
@@ -793,16 +1063,16 @@ private:
       if (otaStatusLbl_) {
         uint32_t d = s_ota.doneKb.load(), tot = s_ota.totalKb.load();
         if (tot > 0)
-          lv_label_set_text_fmt(otaStatusLbl_, "Downloading & flashing: %d%% (%lu / %lu KB)", s_ota.pct.load(),
+          lv_label_set_text_fmt(otaStatusLbl_, "Flashing: %d%% (%lu / %lu KB)", s_ota.pct.load(),
                                 (unsigned long)d, (unsigned long)tot);
         else
-          lv_label_set_text_fmt(otaStatusLbl_, "Downloading & flashing: %lu KB", (unsigned long)d);
+          lv_label_set_text_fmt(otaStatusLbl_, "Flashing: %lu KB", (unsigned long)d);
       }
     } else if (st == (int)OtaState::Done && !rebootScheduled_) {
       rebootScheduled_ = true;
       if (otaBar_) lv_bar_set_value(otaBar_, 100, LV_ANIM_OFF);
-      if (otaStatusLbl_) lv_label_set_text(otaStatusLbl_, "Update installed! Restarting...");
-      Toast::success("Update complete! Restarting...");
+      if (otaStatusLbl_) lv_label_set_text(otaStatusLbl_, "Done! Restarting...");
+      Toast::success("Flash complete! Restarting...");
       lv_timer_t *rt = lv_timer_create([](lv_timer_t *t) {
         lv_timer_del(t);
         esp_restart();
@@ -995,10 +1265,12 @@ private:
         Ui::labelWrap(col, "No flashcards in this package.", Theme::muted());
         return;
       }
-      cardSubLbl_ = Ui::label(col, "", Theme::small());
+      cardSubLbl_ = Ui::labelWrap(col, "", Theme::small());
       lv_obj_t *card = Ui::card(col);
+      lv_obj_set_width(card, lv_pct(100));
       lv_obj_set_height(card, 210);
       lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_style_pad_row(card, 14, 0);
       lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
       lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
       lv_obj_add_event_cb(
@@ -1009,7 +1281,7 @@ private:
             self->updateFlashcard();
           },
           LV_EVENT_CLICKED, this);
-      cardLbl_ = Ui::labelWrap(card, "", Theme::big());
+      cardLbl_ = Ui::labelWrap(card, "", Theme::title());
       lv_obj_set_style_text_align(cardLbl_, LV_TEXT_ALIGN_CENTER, 0);
       Ui::label(card, "Tap card to flip", Theme::small());
 
@@ -1054,11 +1326,14 @@ private:
     } else if (strcmp(runType_, "counter") == 0) {
       for (int i = 0; i < itemCount_; ++i) {
         lv_obj_t *c = Ui::card(col);
+        lv_obj_set_width(c, lv_pct(100));
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(c, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         char txt[72];
         snprintf(txt, sizeof(txt), "%s: %ld", items_[i].label, (long)items_[i].value);
-        Ui::label(c, txt, Theme::title());
+        lv_obj_t *lbl = Ui::label(c, txt, Theme::text());
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_flex_grow(lbl, 1);
         lv_obj_t *btns = Ui::row(c, 6);
         RowCtx *rm = allocCtx(i, -1);
         RowCtx *rp = allocCtx(i, 1);
@@ -1096,10 +1371,8 @@ private:
                       rc);
       }
     } else if (strcmp(runType_, "webwidget") == 0) {
-      lv_obj_t *c = Ui::card(col);
-      lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-      lv_obj_set_style_pad_row(c, 10, 0);
-      Ui::label(c, widgetTitle_, Theme::title());
+      lv_obj_t *c = makeCard(col, 10);
+      Ui::labelWrap(c, widgetTitle_, Theme::title());
       widgetLbl_ = Ui::labelWrap(c, widgetText_, Theme::text());
       lv_obj_t *br = Ui::button(c, LV_SYMBOL_REFRESH " Refresh", true,
                                 [](void *ud) {
@@ -1117,8 +1390,8 @@ private:
   void updateFlashcard() {
     if (!cards_ || cardCount_ == 0) return;
     if (cardSubLbl_)
-      lv_label_set_text_fmt(cardSubLbl_, "Card %d of %d  •  %s", cardIdx_ + 1, cardCount_,
-                            cardFlipped_ ? "English" : "Albanian / Front");
+      lv_label_set_text_fmt(cardSubLbl_, "Card %d of %d  \xE2\x80\xA2  %s", cardIdx_ + 1, cardCount_,
+                            cardFlipped_ ? "English" : "Albanian");
     if (cardLbl_) lv_label_set_text(cardLbl_, cardFlipped_ ? cards_[cardIdx_].back : cards_[cardIdx_].front);
   }
 
@@ -1162,6 +1435,10 @@ private:
   StoreEntry *installed_ = nullptr;
   int installedCount_ = 0;
   char installingId_[40] = {0};
+
+  BinEntry *bins_ = nullptr;
+  int binCount_ = 0;
+  char pendingBinPath_[256] = {0};
 
   uint32_t catalogReq_ = 0;
   uint32_t installReq_ = 0;

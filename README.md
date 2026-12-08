@@ -2,16 +2,16 @@
 
 # PocketlumeOS
 
-**A phone-style operating system for the ES3C35P ESP32-S3 board.**
-44 apps, a real launcher, a lock screen, three themes and device-to-device messaging.
-It runs entirely on an inexpensive microcontroller display board.
+**A phone-style operating system for the ES3C35P ESP32-S3 ("CYD") board.**
+46 built-in apps, a real launcher, lock screen, AI Assistant, Hybrid App Store with Wi-Fi OTA, SD `.bin` launcher with Hold-BOOT recovery, Linphone SIP calls/SMS, three themes, and ESP-NOW device-to-device messaging.
 
 [![CI](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml/badge.svg)](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-ESP32--S3-orange)
 ![LVGL](https://img.shields.io/badge/LVGL-8.3.11-informational)
-![Apps](https://img.shields.io/badge/apps-44-success)
+![Apps](https://img.shields.io/badge/apps-46-success)
 
+**[Web Flasher](https://juricallo44-lang.github.io/PocketLumeOS/)** •
 [Flash it](#flash-it-in-2-minutes) •
 [Build it](#build-from-source) •
 [First boot](#first-boot-checklist) •

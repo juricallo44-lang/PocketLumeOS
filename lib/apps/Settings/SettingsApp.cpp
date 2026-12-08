@@ -32,8 +32,8 @@ namespace {
 enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Camera, Storage, SdBrowser, Reset };
 constexpr int kScanMax = 20;
 constexpr int kSdBrowseMax = 128;
-const uint16_t kAutolock[] = {30, 60, 120, 300, 0};
-constexpr int kAutolockCount = 5;
+const uint16_t kAutolock[] = {15, 30, 60, 120, 300, 0};
+constexpr int kAutolockCount = 6;
 
 const char *pageTitle(Page p) {
   switch (p) {
@@ -553,7 +553,7 @@ private:
     int sel = 1;
     for (int i = 0; i < kAutolockCount; ++i)
       if (kAutolock[i] == s.autolock) sel = i;
-    lv_obj_t *dd = Ui::dropdown(body_, "30 seconds\n1 minute\n2 minutes\n5 minutes\nNever", sel,
+    lv_obj_t *dd = Ui::dropdown(body_, "15 seconds\n30 seconds\n1 minute\n2 minutes\n5 minutes\nNever", sel,
                                 [](void *, int i) {
                                   if (i < 0 || i >= kAutolockCount) return;
                                   uint16_t v = kAutolock[i];

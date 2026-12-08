@@ -1,8 +1,10 @@
 // PocketlumeOS — boot sequence (§3) and task creation (§4.1). Everything after
 // setup() runs in the FreeRTOS tasks; loop() deletes itself.
 #include <Arduino.h>
+#include <driver/rtc_io.h>
 #include <esp_chip_info.h>
 #include <esp_flash.h>
+#include <esp_sleep.h>
 #include <lvgl.h>
 
 #include "AppRegistry.h"
@@ -77,6 +79,13 @@ void spawn(int slot, TaskFunction_t fn, const char *name, uint32_t stack, UBaseT
 } // namespace
 
 void setup() {
+  // Release RTC hold on BOOT button if waking from true deep sleep
+  rtc_gpio_deinit(GPIO_NUM_0);
+  pinMode(BOOT_BTN, INPUT_PULLUP);
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
+    uint32_t w0 = millis();
+    while (digitalRead(BOOT_BTN) == LOW && millis() - w0 < 2000) delay(10);
+  }
   // 1. amp muted, LED off, backlight off
   AudioHal::ampMuteEarly();
   pinMode(LCD_BL, OUTPUT);

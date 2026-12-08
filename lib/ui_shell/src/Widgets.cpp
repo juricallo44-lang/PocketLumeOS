@@ -27,9 +27,9 @@ struct Ext {
 
 void extDelete(lv_event_t *e) {
   lv_obj_t *o = lv_event_get_target(e);
-  Ext *x = static_cast<Ext *>(lv_obj_get_user_data(o));
+  Ext *x = static_cast<Ext *>(lv_event_get_user_data(e));
+  if (lv_obj_get_user_data(o) == x) lv_obj_set_user_data(o, nullptr);
   if (x) lv_mem_free(x);
-  lv_obj_set_user_data(o, nullptr);
 }
 
 Ext *ext(lv_obj_t *o) {
@@ -39,7 +39,7 @@ Ext *ext(lv_obj_t *o) {
   if (!x) return nullptr;
   memset(x, 0, sizeof(Ext));
   lv_obj_set_user_data(o, x);
-  lv_obj_add_event_cb(o, extDelete, LV_EVENT_DELETE, nullptr);
+  lv_obj_add_event_cb(o, extDelete, LV_EVENT_DELETE, x);
   return x;
 }
 

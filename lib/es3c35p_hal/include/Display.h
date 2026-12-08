@@ -45,6 +45,8 @@ uint32_t frameCount();
 // touch hooks
 int64_t lastPressUs();      // esp_timer time of the last press edge seen in read_cb
 uint32_t lastTouchMs();     // millis() of the latest touch sample (auto-lock)
+void noteActivity();        // reset idle timer (e.g. on wake or button press)
+bool touchPressed();        // true while a finger is currently down
 void setScreenOff(bool off);
 bool screenOff();
 bool consumeWakeRequest();  // true once when a touch arrived while the screen was off

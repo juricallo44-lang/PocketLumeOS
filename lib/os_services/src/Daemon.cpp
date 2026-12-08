@@ -123,17 +123,24 @@ uint32_t s_lastTouchSeen = 0;
 
 void checkAutolock(uint32_t nowMs) {
   uint32_t lt = Display::lastTouchMs();
-  if (lt != s_lastTouchSeen) {
+  if (lt == 0) {
+    Display::noteActivity();
+    lt = Display::lastTouchMs();
+  }
+  if (lt != s_lastTouchSeen || Display::touchPressed()) {
     s_lastTouchSeen = lt;
     s_dimPosted = false;
     s_lockPosted = false;
+    if (Display::touchPressed()) return;
   }
   uint16_t secs = Settings::get().autolock;
   if (secs == 0 || Power::awakeRequested() || Display::screenOff()) return;
+  if (nowMs < lt) return;
   uint32_t limit = (uint32_t)secs * 1000u;
   uint32_t idle = nowMs - lt;
   if (s_locked) limit = limit < 15000 ? limit : 15000; // the lock screen sleeps sooner
-  if (!s_dimPosted && idle + kDimLeadMs >= limit) {
+  uint32_t lead = limit <= 15000 ? 3000 : kDimLeadMs;
+  if (!s_dimPosted && idle + lead >= limit) {
     s_dimPosted = true;
     EventBus::postUi(EventType::AutolockDim);
   }

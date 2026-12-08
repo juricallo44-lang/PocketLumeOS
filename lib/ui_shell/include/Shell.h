@@ -18,5 +18,6 @@ void applyTheme(uint8_t idx); // live theme switch + persist
 void lockNow();
 bool locked();
 void wake();                  // screen on at the user brightness
-void sleepScreen();           // backlight off (touch or BOOT wakes)
+void sleepScreen();           // backlight off (touch wakes)
+void powerOffDeepSleep();     // true ESP32 deep sleep (BOOT button wakes)
 } // namespace Shell

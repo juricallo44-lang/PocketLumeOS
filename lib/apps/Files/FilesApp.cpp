@@ -351,6 +351,10 @@ private:
       lv_async_call(asyncRefresh, this);
       return;
     }
+    if (Storage::hasExt(e.name, "bin")) {
+      AppManager::launch(AppId::AppStore, makeIntent("flash_bin", p));
+      return;
+    }
     switch (kindOf(e)) {
     case Kind::Text:
       if (!strncmp(path_, FS_ROOT "/notes", strlen(FS_ROOT "/notes")) && Storage::hasExt(e.name, "txt"))

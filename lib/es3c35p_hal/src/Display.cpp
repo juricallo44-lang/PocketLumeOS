@@ -379,6 +379,8 @@ uint32_t frameCount() { return s_frames; }
 
 int64_t lastPressUs() { return s_pressUs; }
 uint32_t lastTouchMs() { return s_touchMs; }
+void noteActivity() { s_touchMs = millis(); }
+bool touchPressed() { return s_wasPressed; }
 void setScreenOff(bool off) { s_screenOff = off; }
 bool screenOff() { return s_screenOff; }
 bool consumeWakeRequest() {
