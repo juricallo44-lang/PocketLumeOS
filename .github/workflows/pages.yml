@@ -59,3 +59,7 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Notify IndexNow (Bing, DuckDuckGo, Yandex)
+        run: |
+          curl -sS -o /dev/null -w "IndexNow HTTP %{http_code}\n" \
+            "https://api.indexnow.org/indexnow?url=https://juricallo44-lang.github.io/PocketLumeOS/&key=a7f3c91d4e82b6059c2e1f84a3d7b096" || true
