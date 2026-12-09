@@ -1,3 +1,4 @@
+#include "CardArt.h"
 #include "GameView.h"
 
 #include <new>
@@ -15,38 +16,9 @@ namespace {
 
 using namespace oslogic;
 
-// Shared playing card widget builder (white face, red/black text, clean rounded corners)
+// Shared playing card widget builder (real playing card art with corner indices, suit logos & pips)
 lv_obj_t *makePlayingCardObj(lv_obj_t *parent, const PlayingCard &c, bool faceDown, lv_coord_t w, lv_coord_t h) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_style_all(card);
-  lv_obj_set_size(card, w, h);
-  lv_obj_set_style_radius(card, 8, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 2, 0);
-  lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-
-  if (faceDown) {
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x1E40AF), 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0xDBEAFE), 0);
-    lv_obj_t *l = lv_label_create(card);
-    lv_obj_set_style_text_font(l, Theme::font14(), 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(0x93C5FD), 0);
-    lv_label_set_text(l, "##");
-    lv_obj_center(l);
-    return card;
-  }
-
-  lv_obj_set_style_bg_color(card, lv_color_hex(0xFAFBFD), 0);
-  lv_obj_set_style_border_color(card, c.isRed() ? lv_color_hex(0xDC2626) : lv_color_hex(0x1E293B), 0);
-
-  char txt[6];
-  formatCard(c, txt);
-  lv_obj_t *l = lv_label_create(card);
-  lv_obj_set_style_text_font(l, w >= 52 ? Theme::font16() : Theme::font12(), 0);
-  lv_obj_set_style_text_color(l, c.isRed() ? lv_color_hex(0xDC2626) : lv_color_hex(0x0F172A), 0);
-  lv_label_set_text(l, txt);
-  lv_obj_center(l);
-  return card;
+  return CardArt::createCard(parent, c.suit, c.rank, faceDown, w, h, false);
 }
 
 // ================================================================== 1. BLACKJACK (21)
@@ -138,7 +110,7 @@ private:
     lv_obj_clean(dealerRow_);
     bool hideHole = (game_.phase == BlackjackPhase::PlayerTurn);
     for (int i = 0; i < game_.dealerCount; ++i) {
-      makePlayingCardObj(dealerRow_, game_.dealer[i], hideHole && i == 1, 52, 74);
+      makePlayingCardObj(dealerRow_, game_.dealer[i], hideHole && i == 1, 54, 78);
     }
     if (game_.dealerCount == 0) lv_label_set_text(dealerLbl_, "Dealer");
     else if (hideHole) {
@@ -151,7 +123,7 @@ private:
 
     lv_obj_clean(playerRow_);
     for (int i = 0; i < game_.playerCount; ++i) {
-      makePlayingCardObj(playerRow_, game_.player[i], false, 52, 74);
+      makePlayingCardObj(playerRow_, game_.player[i], false, 54, 78);
     }
     if (game_.playerCount == 0) lv_label_set_text(playerLbl_, "You");
     else {
@@ -415,9 +387,19 @@ private:
     bindTap(wasteObj, 2, 0, 0);
 
     for (int f = 0; f < 4; ++f) {
-      lv_obj_t *fo = game_.foundCount[f] > 0
-                         ? makePlayingCardObj(table_, game_.found[f][game_.foundCount[f] - 1], false, kW, kH)
-                         : makeSlot(3 + f, suitShort((uint8_t)f));
+      lv_obj_t *fo = nullptr;
+      if (game_.foundCount[f] > 0) {
+        fo = makePlayingCardObj(table_, game_.found[f][game_.foundCount[f] - 1], false, kW, kH);
+      } else {
+        fo = makeSlot(3 + f, "");
+        const lv_img_dsc_t *si = CardArt::smallSuitImg((uint8_t)f);
+        if (si) {
+          lv_obj_t *im = lv_img_create(fo);
+          lv_img_set_src(im, si);
+          lv_obj_center(im);
+          lv_obj_clear_flag(im, LV_OBJ_FLAG_CLICKABLE);
+        }
+      }
       lv_obj_set_pos(fo, 4 + (3 + f) * (kW + kGap), 8);
       bindTap(fo, 3, f, 0);
     }

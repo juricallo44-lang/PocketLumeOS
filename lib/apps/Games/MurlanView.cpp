@@ -1,3 +1,4 @@
+#include "CardArt.h"
 #include "GameView.h"
 
 #include <new>
@@ -16,49 +17,7 @@ namespace {
 using namespace oslogic;
 
 lv_obj_t *makeMurlanCardObj(lv_obj_t *parent, const MurlanCard &c, lv_coord_t w, lv_coord_t h, bool selected) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_style_all(card);
-  lv_obj_set_size(card, w, h);
-  lv_obj_set_style_radius(card, 9, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-
-  lv_color_t bg = lv_color_hex(0xFAFBFD);
-  lv_color_t fg = c.isRed() ? lv_color_hex(0xDC2626) : lv_color_hex(0x0F172A);
-  lv_color_t border = selected ? lv_color_hex(0xFACC15) : (c.isRed() ? lv_color_hex(0xDC2626) : lv_color_hex(0x334155));
-
-  if (c.rank == 17) { // Red Joker
-    bg = lv_color_hex(0x991B1B);
-    fg = lv_color_hex(0xFEF08A);
-    if (!selected) border = lv_color_hex(0xFACC15);
-  } else if (c.rank == 16) { // Black Joker
-    bg = lv_color_hex(0x1E1B4B);
-    fg = lv_color_hex(0xE0E7FF);
-    if (!selected) border = lv_color_hex(0x818CF8);
-  } else if (c.rank == 15) { // 2 (highest standard card)
-    bg = lv_color_hex(0xFEFCE8);
-  }
-
-  lv_obj_set_style_bg_color(card, bg, 0);
-  lv_obj_set_style_border_color(card, border, 0);
-  lv_obj_set_style_border_width(card, selected ? 3 : 2, 0);
-
-  char txt[6];
-  formatMurlanCard(c, txt);
-  lv_obj_t *l = lv_label_create(card);
-  lv_obj_set_style_text_font(l, w >= 48 ? Theme::font16() : Theme::font12(), 0);
-  lv_obj_set_style_text_color(l, fg, 0);
-  lv_label_set_text(l, txt);
-  lv_obj_center(l);
-
-  if (c.isJoker() && h >= 76) {
-    lv_obj_t *sub = lv_label_create(card);
-    lv_obj_set_style_text_font(sub, Theme::font12(), 0);
-    lv_obj_set_style_text_color(sub, fg, 0);
-    lv_label_set_text(sub, c.rank == 17 ? "MAX" : "JKR");
-    lv_obj_align(sub, LV_ALIGN_BOTTOM_MID, 0, -5);
-  }
-  return card;
+  return CardArt::createMurlanCard(parent, c.suit, c.rank, w, h, selected);
 }
 
 class MurlanView : public GameView {
@@ -424,7 +383,7 @@ private:
 
     for (int i = 0; i < game_.handCount[vp]; ++i) {
       bool sel = (selMask_ & (1u << i)) != 0;
-      lv_obj_t *card = makeMurlanCardObj(handTray_, game_.hands[vp][i], 52, sel ? 114 : 92, sel);
+      lv_obj_t *card = makeMurlanCardObj(handTray_, game_.hands[vp][i], 56, sel ? 114 : 94, sel);
       if (myTurn) {
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         handCtx_[i] = {this, i};

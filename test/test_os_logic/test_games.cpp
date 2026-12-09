@@ -110,6 +110,14 @@ static void test_chess_clock_and_ai() {
   TEST_ASSERT_TRUE(g.chooseAiMove(2, 42, ai));
   TEST_ASSERT_TRUE(g.makeMove(ai.from, ai.to, ai.promo ? ai.promo : 5));
   TEST_ASSERT_EQUAL_INT((int)ChessStatus::CheckmateWhiteWon, (int)g.status);
+
+  // Depth-3 AI plays 10 consecutive plies from start without crashing or returning illegal moves
+  g.reset();
+  for (int ply = 0; ply < 10 && !g.isOver(); ++ply) {
+    ChessMove m;
+    TEST_ASSERT_TRUE(g.chooseAiMove(3, 100u + (uint32_t)ply, m));
+    TEST_ASSERT_TRUE(g.makeMove(m.from, m.to, m.promo ? m.promo : 5));
+  }
 }
 
 static void test_uno_no_mercy() {

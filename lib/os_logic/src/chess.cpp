@@ -1,5 +1,6 @@
 #include "os_logic/chess.h"
 
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -285,12 +286,19 @@ int moveScore(const ChessGame &g, const ChessMove &m) {
   return s;
 }
 
+// All search buffers live in one heap-allocated struct (routed to PSRAM on ESP32-S3)
+// so negamax uses < 64 bytes of FreeRTOS task stack per ply instead of overflowing uiTask.
+constexpr int kMaxSearchPlies = 4;
+
 struct SearchCtx {
   int nodes = 0;
-  int maxNodes = 12000;
+  int maxNodes = 8000;
+  ChessGame pos[kMaxSearchPlies];
+  ChessMove moves[kMaxSearchPlies][218];
+  int16_t scores[kMaxSearchPlies][218];
 };
 
-// Lightweight fast position step for search (avoids full history/status overhead)
+// Lightweight fast position step for search (avoids copying 2 KB hashHistory)
 void applyLight(const ChessGame &src, const ChessMove &m, ChessGame &dst) {
   memcpy(dst.sq, src.sq, 64);
   applyOnBoard(dst.sq, m, src.side);
@@ -311,23 +319,22 @@ void applyLight(const ChessGame &src, const ChessMove &m, ChessGame &dst) {
   dst.hashCount = 0;
 }
 
-int negamax(const ChessGame &g, int depth, int alpha, int beta, SearchCtx &ctx) {
+int negamax(SearchCtx &ctx, int ply, int depth, int alpha, int beta) {
   ++ctx.nodes;
-  if (depth <= 0 || ctx.nodes >= ctx.maxNodes) return evalBoard(g);
+  const ChessGame &g = ctx.pos[ply];
+  if (depth <= 0 || ply + 1 >= kMaxSearchPlies || ctx.nodes >= ctx.maxNodes) return evalBoard(g);
 
-  ChessMove moves[218];
+  ChessMove *moves = ctx.moves[ply];
   int n = g.legalMoves(moves, 218);
   if (n == 0) {
     if (g.inCheck(g.side)) return -19000 - depth * 100; // checkmate (prefer faster mate)
     return 0;                                          // stalemate
   }
 
-  // Order top moves (selection sort for top captures/promotions)
-  int scores[218];
-  for (int i = 0; i < n; ++i) scores[i] = moveScore(g, moves[i]);
+  int16_t *scores = ctx.scores[ply];
+  for (int i = 0; i < n; ++i) scores[i] = (int16_t)moveScore(g, moves[i]);
 
   int best = -30000;
-  ChessGame next;
   for (int i = 0; i < n; ++i) {
     int bestIdx = i;
     for (int j = i + 1; j < n; ++j)
@@ -336,13 +343,13 @@ int negamax(const ChessGame &g, int depth, int alpha, int beta, SearchCtx &ctx) 
       ChessMove tm = moves[i];
       moves[i] = moves[bestIdx];
       moves[bestIdx] = tm;
-      int ts = scores[i];
+      int16_t ts = scores[i];
       scores[i] = scores[bestIdx];
       scores[bestIdx] = ts;
     }
 
-    applyLight(g, moves[i], next);
-    int val = -negamax(next, depth - 1, -beta, -alpha, ctx);
+    applyLight(g, moves[i], ctx.pos[ply + 1]);
+    int val = -negamax(ctx, ply + 1, depth - 1, -beta, -alpha);
     if (val > best) best = val;
     if (val > alpha) alpha = val;
     if (alpha >= beta) break;
@@ -791,29 +798,42 @@ int ChessGame::materialBalance() const {
 
 bool ChessGame::chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const {
   if (isOver()) return false;
-  ChessMove moves[218];
+
+  SearchCtx *ctx = new (std::nothrow) SearchCtx();
+  if (!ctx) {
+    // Low-memory fallback: first legal move using tiny stack buffer
+    ChessMove one[1];
+    if (legalMoves(one, 1) > 0) {
+      out = one[0];
+      return true;
+    }
+    return false;
+  }
+
+  ChessMove *moves = ctx->moves[0];
   int n = legalMoves(moves, 218);
-  if (n == 0) return false;
+  if (n == 0) {
+    delete ctx;
+    return false;
+  }
   if (n == 1) {
     out = moves[0];
+    delete ctx;
     return true;
   }
 
   if (depth < 1) depth = 1;
   if (depth > 3) depth = 3;
 
-  // Deterministic ordering + tiny jitter for variety on equal moves
-  int scores[218];
-  for (int i = 0; i < n; ++i) scores[i] = moveScore(*this, moves[i]);
+  int16_t *scores = ctx->scores[0];
+  for (int i = 0; i < n; ++i) scores[i] = (int16_t)moveScore(*this, moves[i]);
 
-  SearchCtx ctx;
-  ctx.maxNodes = depth >= 3 ? 10000 : 3000;
+  ctx->maxNodes = depth >= 3 ? 8000 : 2500;
 
   int bestScore = -30000;
   int bestIdx = 0;
   int alpha = -30000;
   constexpr int beta = 30000;
-  ChessGame next;
 
   for (int i = 0; i < n; ++i) {
     int hi = i;
@@ -823,24 +843,24 @@ bool ChessGame::chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const 
       ChessMove tm = moves[i];
       moves[i] = moves[hi];
       moves[hi] = tm;
-      int ts = scores[i];
+      int16_t ts = scores[i];
       scores[i] = scores[hi];
       scores[hi] = ts;
     }
 
-    applyLight(*this, moves[i], next);
-    int val = -negamax(next, depth - 1, -beta, -alpha, ctx);
-    // Small deterministic tie-breaker
+    applyLight(*this, moves[i], ctx->pos[1]);
+    int val = -negamax(*ctx, 1, depth - 1, -beta, -alpha);
     uint32_t jitter = (uint32_t)(splitmix64(rngSeed + (uint64_t)(i * 37 + moves[i].from * 7 + moves[i].to)) & 7ULL);
     if (val > bestScore || (val == bestScore && (jitter & 1))) {
       bestScore = val;
       bestIdx = i;
     }
     if (val > alpha) alpha = val;
-    if (ctx.nodes >= ctx.maxNodes) break;
+    if (ctx->nodes >= ctx->maxNodes) break;
   }
 
   out = moves[bestIdx];
+  delete ctx;
   return true;
 }
 
