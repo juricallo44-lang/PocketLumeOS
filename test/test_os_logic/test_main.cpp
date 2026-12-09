@@ -715,6 +715,7 @@ void runBatteryTests(); // test_battery.cpp
 void runAviTests(); // test_avi.cpp
 void runPixelTests(); // test_pixels.cpp
 void runAiChatTests(); // test_aichat.cpp
+void runGamesTests();  // test_games.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -755,6 +756,7 @@ static int runAll() {
   runAviTests();
   runPixelTests();
   runAiChatTests();
+  runGamesTests();
   return UNITY_END();
 }
 
