@@ -5,6 +5,7 @@
 #include "os_logic/cardgames.h"
 #include "os_logic/chess.h"
 #include "os_logic/ludo.h"
+#include "os_logic/murlan.h"
 #include "os_logic/unonomercy.h"
 
 using namespace oslogic;
@@ -409,12 +410,78 @@ static void test_card_and_extra_board_games() {
   TEST_ASSERT_EQUAL_INT8(1, mm.status);
 }
 
+static void test_murlan() {
+  // 1. Combo detection & Illegal Move Stopper
+  MurlanCard bj = {4, 16}, rj = {5, 17};
+  MurlanCard pairJokers[2] = {bj, rj};
+  TEST_ASSERT_EQUAL_UINT8(MC_INVALID, analyzeMurlanCombo(pairJokers, 2).kind); // Jokers can't pair!
+
+  MurlanCard wrap[5] = {{0, 13}, {1, 14}, {2, 15}, {3, 3}, {0, 4}}; // K-A-2-3-4 illegal
+  TEST_ASSERT_EQUAL_UINT8(MC_INVALID, analyzeMurlanCombo(wrap, 5).kind);
+
+  MurlanCard stLow[5] = {{0, 14}, {1, 15}, {2, 3}, {3, 4}, {0, 5}}; // A-2-3-4-5
+  MurlanCombo cLow = analyzeMurlanCombo(stLow, 5);
+  TEST_ASSERT_EQUAL_UINT8(MC_STRAIGHT, cLow.kind);
+  TEST_ASSERT_EQUAL_UINT8(5, cLow.highRank);
+
+  MurlanCard st2[5] = {{0, 15}, {1, 3}, {2, 4}, {3, 5}, {0, 6}}; // 2-3-4-5-6
+  MurlanCombo c2 = analyzeMurlanCombo(st2, 5);
+  TEST_ASSERT_EQUAL_UINT8(MC_STRAIGHT, c2.kind);
+  TEST_ASSERT_EQUAL_UINT8(6, c2.highRank);
+  TEST_ASSERT_TRUE(murlanCanBeat(cLow, c2));
+  TEST_ASSERT_FALSE(murlanCanBeat(c2, cLow));
+
+  // Red Joker beats Black Joker beats 2, and BOMB beats Red Joker!
+  MurlanCombo sTwo = {MC_SINGLE, 1, 15};
+  MurlanCombo sBJ = {MC_SINGLE, 1, 16};
+  MurlanCombo sRJ = {MC_SINGLE, 1, 17};
+  MurlanCombo bomb4 = {MC_BOMB, 4, 4};
+  MurlanCombo bomb9 = {MC_BOMB, 4, 9};
+  TEST_ASSERT_TRUE(murlanCanBeat(sTwo, sBJ));
+  TEST_ASSERT_TRUE(murlanCanBeat(sBJ, sRJ));
+  TEST_ASSERT_TRUE(murlanCanBeat(sRJ, bomb4));   // Bomb beats Red Joker!
+  TEST_ASSERT_FALSE(murlanCanBeat(bomb4, sRJ));  // Red Joker CANNOT beat a Bomb!
+  TEST_ASSERT_TRUE(murlanCanBeat(bomb4, bomb9)); // Higher Bomb beats lower Bomb!
+  TEST_ASSERT_FALSE(murlanCanBeat(bomb9, bomb4));
+
+  // 2. Game state: 3S opening enforcement & illegal pass blocker
+  MurlanGame g;
+  bool bots[6] = {false, false, false, false, false, false};
+  g.reset(4, bots, 123);
+  int starter = g.turn;
+  int idx3S = -1, idxOther = -1;
+  for (int i = 0; i < g.handCount[starter]; ++i) {
+    if (g.hands[starter][i].is3OfSpades()) idx3S = i;
+    else if (idxOther < 0) idxOther = i;
+  }
+  TEST_ASSERT_TRUE(idx3S >= 0);
+  char err[64] = {0};
+  TEST_ASSERT_FALSE(g.pass(err, sizeof(err)));                       // Cannot pass on free lead!
+  TEST_ASSERT_FALSE(g.playSelected(1u << idxOther, err, sizeof(err))); // Must include 3S!
+  TEST_ASSERT_TRUE(g.playSelected(1u << idx3S, err, sizeof(err)));   // Legal 3S opening!
+
+  // 3. Multi-player full bot games (2P, 4P, and 6P) terminate cleanly without deadlock
+  bool allBots[6] = {true, true, true, true, true, true};
+  int playerCounts[3] = {2, 4, 6};
+  for (int k = 0; k < 3; ++k) {
+    g.reset(playerCounts[k], allBots, 100u + (uint32_t)k * 77u);
+    int steps = 0;
+    while (!g.isOver() && steps < 1000) {
+      g.stepBot();
+      ++steps;
+    }
+    TEST_ASSERT_TRUE(g.isOver());
+    TEST_ASSERT_EQUAL_INT8(playerCounts[k], g.finishCount);
+  }
+}
+
 void runGamesTests() {
   RUN_TEST(test_chess_legal_and_illegal_moves);
   RUN_TEST(test_chess_pins_castling_ep_promo);
   RUN_TEST(test_chess_clock_and_ai);
   RUN_TEST(test_uno_no_mercy);
   RUN_TEST(test_ludo);
+  RUN_TEST(test_murlan);
   RUN_TEST(test_classic_board_games);
   RUN_TEST(test_card_and_extra_board_games);
 }

@@ -26,6 +26,7 @@ lv_obj_t *makeGameBar(lv_obj_t *root, const char *title, void (*onBack)(void *),
 GameView *createChessView();
 GameView *createUnoView();
 GameView *createLudoView();
+GameView *createMurlanView();
 
 // Classic strategy views (StrategyViews.cpp)
 GameView *createCheckersView();

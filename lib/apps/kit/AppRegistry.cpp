@@ -56,7 +56,7 @@ constexpr AppInfo kApps[] = {
     OS_APP(About, "About", "Device info, hardware checks and the user guide"),
     OS_APP(AiAssistant, "AI Assistant", "Cloud AI chatbot powered by your Google Gemini or NVIDIA API key"),
     OS_APP(AppStore, "App Store", "Install mini-apps from GitHub and update PocketlumeOS over Wi-Fi"),
-    OS_APP(Games, "Games", "24 classic board, card and puzzle games including Chess, UNO No Mercy and Ludo"),
+    OS_APP(Games, "Games", "25 classic board, card and puzzle games including Chess, UNO No Mercy, Murlan and Ludo"),
 };
 #undef OS_APP
 

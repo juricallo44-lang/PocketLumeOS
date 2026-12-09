@@ -63,6 +63,7 @@ constexpr GameEntry kGames[] = {
     // Featured flagship games
     {"Chess", "Legal moves, AI & Chess.com timer", "1P/2P", CatBoard, true, &gamesui::createChessView},
     {"UNO No Mercy", "Stack +10, Roulette, 7-0, 25 KO", "2-4P", CatCard, true, &gamesui::createUnoView},
+    {"Murlan", "54-card Albanian game, Bombs & Jokers", "2-6P", CatCard, true, &gamesui::createMurlanView},
     {"Ludo", "4-color race, stars & captures", "2-4P", CatBoard, true, &gamesui::createLudoView},
     // Classic Board Games
     {"Checkers", "Forced jumps, multi-jump & kings", "1P/2P", CatBoard, false, &gamesui::createCheckersView},
@@ -162,7 +163,7 @@ private:
 
   void showHub() {
     clearRoot();
-    Ui::header(root_, "Games (24)");
+    Ui::header(root_, "Games (25)");
 
     static const char *const kTabs[4] = {"All", "Board", "Cards", "Puzzle"};
     lv_obj_t *tabs = Ui::tabs(
@@ -193,7 +194,7 @@ private:
     o.accentIcon = accentIcon;
     if (kGames[i].cat == CatCard) o.icon = IconId::Colors;
     else if (kGames[i].cat == CatPuzzle) o.icon = IconId::Game2048;
-    else o.icon = (i == 2) ? IconId::Dice : IconId::Games;
+    else o.icon = (i == 3) ? IconId::Dice : IconId::Games;
     Ui::listRow(list_, kGames[i].name, o,
                 [](void *ud) {
                   auto *c = static_cast<LaunchCtx *>(ud);
