@@ -33,7 +33,7 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 ## 2. Implemented Features & Recent Fixes (on `main`)
 
 ### Core OS & UI Shell (`lib/ui_shell/`)
-- **46 built-in apps** (`AppId::Count == 46` in `AppBase.h` and `AppRegistry.cpp`).
+- **47 built-in apps** (`AppId::Count == 47` in `AppBase.h` and `AppRegistry.cpp`), including the new **Games** suite (`lib/apps/Games/`) with 24 classic board, card, and puzzle games (FIDE Chess with Chess.com-style timer & illegal-move blocking, UNO No Mercy, Ludo, Checkers, Connect Four, Othello, Mancala, Gomoku, Nine Men's Morris, Snakes & Ladders, Dots & Boxes, Battleship, Mastermind, Tic-Tac-Toe, Blackjack 21, Klondike Solitaire, Crazy Eights, 5-Card Draw Poker, War, Higher or Lower, Peg Solitaire, Lights Out, Minesweeper, and Memory Match).
 - **Albanian & European Special Characters:** 45 anti-aliased 4-bpp fallback glyphs (`Ç Ë ç ë À–Ü à–ü €`) at sizes 12/14/16/20 (`LatinExtFonts.c`, wired in `Theme.cpp`, `Keyboard.cpp`, `os_logic/src/misc.cpp`, `aichat.cpp`).
 - **Control Center Music Controls:** Now Playing card (title, artist, Prev / Play-Pause / Next, tap to open Music) in `ControlCenter.cpp` & `MusicPlayer.cpp`.
 - **Bottom Swipe-Up Minimize:** Swiping up from the bottom bar while an app is open minimizes to Home (`HomeBar.cpp`); swiping up on Home or long-pressing opens Recents.

@@ -56,6 +56,7 @@ AppBase *createWaterApp();
 AppBase *createWalletApp();
 AppBase *createAiAssistantApp();
 AppBase *createAppStoreApp();
+AppBase *createGamesApp();
 
 #define OS_FACTORY_Phone (&createPhoneApp)
 #define OS_FACTORY_Messages (&createMessagesApp)
@@ -103,3 +104,4 @@ AppBase *createAppStoreApp();
 #define OS_FACTORY_About (&createAboutApp)
 #define OS_FACTORY_AiAssistant (&createAiAssistantApp)
 #define OS_FACTORY_AppStore (&createAppStoreApp)
+#define OS_FACTORY_Games (&createGamesApp)

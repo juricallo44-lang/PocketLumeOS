@@ -82,6 +82,8 @@ ICON(iAiAssistant, G, 8, 22, 6, 26, 20, 40, 24, 26, 28, 22, 42, 18, 28, 4, 24, 1
      37, 22, 35, 17, 30, 15, 35, 13);
 // App Store shopping bag with arched handle and download arrow
 ICON(iAppStore, R, 9, 15, 30, 26, 5, A, 24, 15, 7, 180, 360, L, 24, 21, 24, 33, P, 3, 19, 28, 24, 34, 29, 28);
+// Games controller with D-pad and two action buttons
+ICON(iGames, R, 6, 13, 36, 22, 11, W, 3, L, 13, 24, 21, 24, L, 17, 20, 17, 28, D, 30, 21, 2, D, 35, 27, 2);
 ICON(iLock, R, 11, 21, 26, 20, 5, A, 24, 21, 9, 180, 360, D, 24, 30, 3);
 ICON(iMic, R, 18, 5, 12, 23, 6, A, 24, 21, 12, 0, 180, L, 24, 33, 24, 40, L, 17, 40, 31, 40);
 ICON(iStar, Q, 10, 24, 5, 29, 17, 42, 18, 32, 27, 35, 41, 24, 34, 13, 41, 16, 27, 6, 18, 19, 17);
@@ -110,7 +112,7 @@ const int16_t *const kPrograms[(int)IconId::Count] = {
     iPhone, iMessages, iSun, iNews, iClock, iCalc, iNotes, iFiles, iCalendar, iContacts, iMail, iBrowser,
     iMaps, iTasks, iBell, iJournal, iCart, iTarget, iWater, iBreathe, iWallet, iBooks, iCompass, iBookmark,
     iConvert, iReceipt, iPercent, iKey, iMorse, iBinary, iColors, iFlash, iDice, iCoin, iShuffle, iMultiply,
-    iTrain, iBolt, i2048, iMusic, iPhotos, iCamera, iGear, iInfo, iAiAssistant, iAppStore,
+    iTrain, iBolt, i2048, iMusic, iPhotos, iCamera, iGear, iInfo, iAiAssistant, iAppStore, iGames,
     iLock, iMic, iStar, iPin, iSearch, iPerson, iSpeaker, iWifi, wClearDay, iMoon,
     wClearDay, wClearNight, wPartlyDay, wPartlyNight, wCloudy, wFog, wDrizzle, wRain, wSnow, wShowers, wThunder,
 };

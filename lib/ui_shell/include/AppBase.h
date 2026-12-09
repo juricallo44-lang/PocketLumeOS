@@ -11,11 +11,11 @@ enum class AppId : uint8_t {
   Phone = 0, Messages, Weather, News, Clock, Calculator, Notes, Files, Calendar, Contacts, Mail, Browser,
   Maps, Tasks, Reminders, Journal, Shopping, Habits, Water, Breathe, Wallet, Books, Compass, Bookmarks,
   Convert, TipSplit, Percent, Password, Morse, Binary, Colors, Flashlight, Dice, Coin, Random, Multiply,
-  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About, AiAssistant, AppStore,
+  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About, AiAssistant, AppStore, Games,
   Count
 };
 constexpr int kAppCount = (int)AppId::Count;
-static_assert(kAppCount == 46, "PocketlumeOS ships exactly 46 apps");
+static_assert(kAppCount == 47, "PocketlumeOS ships exactly 47 apps");
 
 struct Intent {
   const char *action = nullptr; // "dial", "thread", "compose", "open_url", "open_path", "create", "mecard", ...
