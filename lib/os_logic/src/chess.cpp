@@ -287,12 +287,13 @@ int moveScore(const ChessGame &g, const ChessMove &m) {
 }
 
 // All search buffers live in one heap-allocated struct (routed to PSRAM on ESP32-S3)
-// so negamax uses < 64 bytes of FreeRTOS task stack per ply instead of overflowing uiTask.
-constexpr int kMaxSearchPlies = 4;
+// so negamax + quiescence uses < 64 bytes of FreeRTOS task stack per ply.
+constexpr int kMaxSearchPlies = 8;
 
 struct SearchCtx {
   int nodes = 0;
-  int maxNodes = 8000;
+  int maxNodes = 10000;
+  bool useQuiescence = false;
   ChessGame pos[kMaxSearchPlies];
   ChessMove moves[kMaxSearchPlies][218];
   int16_t scores[kMaxSearchPlies][218];
@@ -319,10 +320,53 @@ void applyLight(const ChessGame &src, const ChessMove &m, ChessGame &dst) {
   dst.hashCount = 0;
 }
 
+// Captures-only quiescence search so the 1000 Elo bot never blunders mid-trade
+int quiesce(SearchCtx &ctx, int ply, int alpha, int beta) {
+  ++ctx.nodes;
+  const ChessGame &g = ctx.pos[ply];
+  int standPat = evalBoard(g);
+  if (standPat >= beta) return beta;
+  if (standPat > alpha) alpha = standPat;
+  if (ply + 1 >= kMaxSearchPlies || ctx.nodes >= ctx.maxNodes) return alpha;
+
+  ChessMove *moves = ctx.moves[ply];
+  int n = g.legalMoves(moves, 218);
+  int16_t *scores = ctx.scores[ply];
+  int capN = 0;
+  for (int i = 0; i < n; ++i) {
+    if ((moves[i].flags & CMF_CAPTURE) || moves[i].promo == 5) {
+      moves[capN] = moves[i];
+      scores[capN] = (int16_t)moveScore(g, moves[i]);
+      ++capN;
+    }
+  }
+  for (int i = 0; i < capN; ++i) {
+    int bestIdx = i;
+    for (int j = i + 1; j < capN; ++j)
+      if (scores[j] > scores[bestIdx]) bestIdx = j;
+    if (bestIdx != i) {
+      ChessMove tm = moves[i];
+      moves[i] = moves[bestIdx];
+      moves[bestIdx] = tm;
+      int16_t ts = scores[i];
+      scores[i] = scores[bestIdx];
+      scores[bestIdx] = ts;
+    }
+    applyLight(g, moves[i], ctx.pos[ply + 1]);
+    int val = -quiesce(ctx, ply + 1, -beta, -alpha);
+    if (val >= beta) return beta;
+    if (val > alpha) alpha = val;
+    if (ctx.nodes >= ctx.maxNodes) break;
+  }
+  return alpha;
+}
+
 int negamax(SearchCtx &ctx, int ply, int depth, int alpha, int beta) {
   ++ctx.nodes;
   const ChessGame &g = ctx.pos[ply];
-  if (depth <= 0 || ply + 1 >= kMaxSearchPlies || ctx.nodes >= ctx.maxNodes) return evalBoard(g);
+  if (depth <= 0 || ply + 1 >= kMaxSearchPlies || ctx.nodes >= ctx.maxNodes) {
+    return ctx.useQuiescence ? quiesce(ctx, ply, alpha, beta) : evalBoard(g);
+  }
 
   ChessMove *moves = ctx.moves[ply];
   int n = g.legalMoves(moves, 218);
@@ -796,12 +840,11 @@ int ChessGame::materialBalance() const {
   return diff;
 }
 
-bool ChessGame::chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const {
+bool ChessGame::chooseAiMove(int targetElo, uint32_t rngSeed, ChessMove &out) const {
   if (isOver()) return false;
 
   SearchCtx *ctx = new (std::nothrow) SearchCtx();
   if (!ctx) {
-    // Low-memory fallback: first legal move using tiny stack buffer
     ChessMove one[1];
     if (legalMoves(one, 1) > 0) {
       out = one[0];
@@ -822,13 +865,37 @@ bool ChessGame::chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const 
     return true;
   }
 
-  if (depth < 1) depth = 1;
-  if (depth > 3) depth = 3;
+  // Calibrate search depth, quiescence, and evaluation noise to target Elo
+  int depth = 1;
+  int noiseAmp = 0; // centipawns (+/-)
+  if (targetElo <= 250) {
+    // 200 Elo: beginner, frequent blunders, mostly casual/random moves
+    depth = 1;
+    noiseAmp = 520;
+    ctx->maxNodes = 400;
+    ctx->useQuiescence = false;
+  } else if (targetElo <= 600) {
+    // 500 Elo: sees immediate free pieces/captures, misses 2-move tactics
+    depth = 1;
+    noiseAmp = 170;
+    ctx->maxNodes = 800;
+    ctx->useQuiescence = false;
+  } else if (targetElo <= 850) {
+    // 750 Elo: 2-ply lookahead with mild tactical inaccuracies
+    depth = 2;
+    noiseAmp = 65;
+    ctx->maxNodes = 2500;
+    ctx->useQuiescence = false;
+  } else {
+    // 1000 Elo: 3-ply alpha-beta + captures-only quiescence search
+    depth = 3;
+    noiseAmp = 8;
+    ctx->maxNodes = 10000;
+    ctx->useQuiescence = true;
+  }
 
   int16_t *scores = ctx->scores[0];
   for (int i = 0; i < n; ++i) scores[i] = (int16_t)moveScore(*this, moves[i]);
-
-  ctx->maxNodes = depth >= 3 ? 8000 : 2500;
 
   int bestScore = -30000;
   int bestIdx = 0;
@@ -849,13 +916,20 @@ bool ChessGame::chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const 
     }
 
     applyLight(*this, moves[i], ctx->pos[1]);
-    int val = -negamax(*ctx, 1, depth - 1, -beta, -alpha);
-    uint32_t jitter = (uint32_t)(splitmix64(rngSeed + (uint64_t)(i * 37 + moves[i].from * 7 + moves[i].to)) & 7ULL);
-    if (val > bestScore || (val == bestScore && (jitter & 1))) {
-      bestScore = val;
+    // For noisy low-Elo bots, keep full window at root so non-best moves get fairly evaluated with noise.
+    // For 1000 Elo (strict alpha-beta), never let fail-low cutoffs or jitter override a real better move / mate.
+    bool fullWindow = (noiseAmp > 20);
+    int val = -negamax(*ctx, 1, depth - 1, -beta, fullWindow ? 30000 : -alpha);
+    int score = val;
+    if (noiseAmp > 0 && val > -15000 && val < 15000 && (fullWindow || val > alpha)) {
+      uint64_t r = splitmix64(rngSeed + (uint64_t)(i * 37 + moves[i].from * 13 + moves[i].to * 7));
+      score += (int)(r % (uint64_t)(noiseAmp * 2 + 1)) - noiseAmp;
+    }
+    if (score > bestScore && (fullWindow || val > alpha || i == 0)) {
+      bestScore = score;
       bestIdx = i;
     }
-    if (val > alpha) alpha = val;
+    if (!fullWindow && val > alpha) alpha = val;
     if (ctx->nodes >= ctx->maxNodes) break;
   }
 

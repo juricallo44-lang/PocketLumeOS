@@ -104,18 +104,19 @@ static void test_chess_clock_and_ai() {
   g.flagTimeout(1); // White flags, Black only has King -> Draw!
   TEST_ASSERT_EQUAL_INT((int)ChessStatus::TimeoutDraw, (int)g.status);
 
-  // AI finds mate in 1: White Queen f6 -> g7#
+  // 1000 Elo AI finds mate in 1: White Queen f6 -> g7#
   TEST_ASSERT_TRUE(g.loadFen("6k1/8/5QK1/8/8/8/8/8 w - - 0 1"));
   ChessMove ai;
-  TEST_ASSERT_TRUE(g.chooseAiMove(2, 42, ai));
+  TEST_ASSERT_TRUE(g.chooseAiMove(1000, 42, ai));
   TEST_ASSERT_TRUE(g.makeMove(ai.from, ai.to, ai.promo ? ai.promo : 5));
   TEST_ASSERT_EQUAL_INT((int)ChessStatus::CheckmateWhiteWon, (int)g.status);
 
-  // Depth-3 AI plays 10 consecutive plies from start without crashing or returning illegal moves
+  // All 4 Elo tiers (200, 500, 750, 1000) play legal moves cleanly
+  const int elos[4] = {200, 500, 750, 1000};
   g.reset();
-  for (int ply = 0; ply < 10 && !g.isOver(); ++ply) {
+  for (int ply = 0; ply < 8 && !g.isOver(); ++ply) {
     ChessMove m;
-    TEST_ASSERT_TRUE(g.chooseAiMove(3, 100u + (uint32_t)ply, m));
+    TEST_ASSERT_TRUE(g.chooseAiMove(elos[ply % 4], 100u + (uint32_t)ply, m));
     TEST_ASSERT_TRUE(g.makeMove(m.from, m.to, m.promo ? m.promo : 5));
   }
 }

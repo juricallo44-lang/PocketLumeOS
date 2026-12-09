@@ -126,8 +126,8 @@ struct ChessGame {
   int materialBalance() const;
   bool isOver() const { return status != ChessStatus::Playing; }
 
-  // Choose an AI move for the current side. depth 2 = Easy, 3 = Medium.
-  bool chooseAiMove(int depth, uint32_t rngSeed, ChessMove &out) const;
+  // Choose an AI move calibrated to targetElo (200, 500, 750, 1000).
+  bool chooseAiMove(int targetElo, uint32_t rngSeed, ChessMove &out) const;
 };
 
 } // namespace oslogic

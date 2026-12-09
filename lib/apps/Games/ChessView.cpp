@@ -243,8 +243,10 @@ private:
   GameHost host_{};
 
   // Setup selections
+  static constexpr int kModeCount = 5;
+  static constexpr int kModeElo[kModeCount] = {0, 200, 500, 750, 1000};
   int presetIdx_ = 4; // Default: Blitz 3 | 2
-  int mode_ = 0;      // 0 = Pass & Play 2P, 1 = AI Easy, 2 = AI Medium
+  int mode_ = 0;      // 0 = 2P Local, 1 = 200 Elo, 2 = 500 Elo, 3 = 750 Elo, 4 = 1000 Elo
   int8_t humanSide_ = 1;
 
   // Active game state
@@ -261,7 +263,7 @@ private:
 
   // Widgets
   lv_obj_t *presetBtns_[kChessTimePresetCount] = {nullptr};
-  lv_obj_t *modeBtns_[3] = {nullptr};
+  lv_obj_t *modeBtns_[kModeCount] = {nullptr};
   lv_obj_t *sideBtns_[2] = {nullptr};
   lv_obj_t *sideRow_ = nullptr;
 
@@ -291,7 +293,7 @@ private:
     int idx;
   };
   IdxCtx presetCtx_[kChessTimePresetCount];
-  IdxCtx modeCtx_[3];
+  IdxCtx modeCtx_[kModeCount];
   IdxCtx sideCtx_[2];
   IdxCtx sqCtx_[64];
   IdxCtx promoCtx_[4];
@@ -401,22 +403,25 @@ private:
       }
     }
 
-    // Opponent Mode
-    Ui::sectionTitle(body, "OPPONENT");
-    lv_obj_t *mRow = Ui::row(body, 6);
-    lv_obj_set_width(mRow, lv_pct(100));
-    const char *mNames[3] = {"2P Local", "AI Easy", "AI Med"};
-    for (int i = 0; i < 3; ++i) {
+    // Opponent Mode (2P Local + Elo-rated bots)
+    Ui::sectionTitle(body, "OPPONENT / BOT ELO");
+    const char *mNames[kModeCount] = {"2P Local", "200 Elo", "500 Elo", "750 Elo", "1000 Elo"};
+    lv_obj_t *mRow1 = Ui::row(body, 6);
+    lv_obj_set_width(mRow1, lv_pct(100));
+    lv_obj_t *mRow2 = Ui::row(body, 6);
+    lv_obj_set_width(mRow2, lv_pct(100));
+    for (int i = 0; i < kModeCount; ++i) {
       modeCtx_[i] = {this, i};
-      lv_obj_t *b = Ui::button(mRow, mNames[i], i == mode_,
+      lv_obj_t *b = Ui::button(i < 3 ? mRow1 : mRow2, mNames[i], i == mode_,
                                [](void *ud) {
                                  auto *ctx = static_cast<IdxCtx *>(ud);
                                  ctx->self->selectMode(ctx->idx);
                                },
                                &modeCtx_[i]);
       lv_obj_set_flex_grow(b, 1);
-      lv_obj_set_height(b, 36);
+      lv_obj_set_height(b, 34);
       lv_obj_set_style_pad_hor(b, 4, 0);
+      lv_obj_set_style_radius(b, 10, 0);
       modeBtns_[i] = b;
     }
 
@@ -453,7 +458,7 @@ private:
 
   void selectMode(int m) {
     mode_ = m;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kModeCount; ++i)
       if (modeBtns_[i]) Ui::styleAsAccent(modeBtns_[i], i == mode_);
     if (sideRow_) {
       if (mode_ == 0) lv_obj_add_flag(sideRow_, LV_OBJ_FLAG_HIDDEN);
@@ -777,8 +782,8 @@ private:
   void doAiMove() {
     if (game_.isOver() || mode_ == 0 || game_.side == humanSide_) return;
     ChessMove mv;
-    int depth = (mode_ == 2) ? 3 : 2;
-    if (game_.chooseAiMove(depth, Kit::randBelow(0xFFFFFFFFu), mv)) {
+    int elo = (mode_ >= 1 && mode_ < kModeCount) ? kModeElo[mode_] : 750;
+    if (game_.chooseAiMove(elo, Kit::randBelow(0xFFFFFFFFu), mv)) {
       commitMove(mv.from, mv.to, mv.promo ? mv.promo : 5);
     }
   }
@@ -866,13 +871,21 @@ private:
   void refreshBoard(const char *overrideStatus) {
     int8_t topSide = flipped_ ? 1 : -1;
     int8_t botSide = (int8_t)-topSide;
-    auto labelFor = [&](int8_t s) {
-      if (mode_ == 0) return s > 0 ? "White" : "Black";
-      if (s == humanSide_) return s > 0 ? "You (White)" : "You (Black)";
-      return mode_ == 2 ? "AI Med" : "AI Easy";
+    auto labelFor = [&](int8_t s, char out[20]) {
+      if (mode_ == 0) {
+        strlcpy(out, s > 0 ? "White" : "Black", 20);
+      } else if (s == humanSide_) {
+        strlcpy(out, s > 0 ? "You (White)" : "You (Black)", 20);
+      } else {
+        int elo = (mode_ >= 1 && mode_ < kModeCount) ? kModeElo[mode_] : 750;
+        snprintf(out, 20, "Bot (%d Elo)", elo);
+      }
     };
-    lv_label_set_text(topName_, labelFor(topSide));
-    lv_label_set_text(botName_, labelFor(botSide));
+    char topStr[20], botStr[20];
+    labelFor(topSide, topStr);
+    labelFor(botSide, botStr);
+    lv_label_set_text(topName_, topStr);
+    lv_label_set_text(botName_, botStr);
 
     int mat = game_.materialBalance();
     char mTop[12] = "", mBot[12] = "";
