@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "AppManager.h"
+#include "BinApps.h"
 #include "Settings.h"
 #include "SystemState.h"
 #include "Theme.h"
@@ -16,7 +17,7 @@ namespace {
 constexpr int kCols = 3;
 constexpr int kRows = 4;
 constexpr int kPerPage = kCols * kRows;
-constexpr int kMaxPages = (kAppCount + kPerPage - 1) / kPerPage;
+constexpr int kMaxPages = (kAppCount + BinApps::kMax + kPerPage - 1) / kPerPage;
 constexpr lv_coord_t kHeaderH = 50;
 constexpr lv_coord_t kGridH = 292;
 constexpr lv_coord_t kDotsH = 12;
@@ -38,6 +39,7 @@ lv_obj_t *s_clock = nullptr;
 lv_obj_t *s_sub = nullptr;
 lv_obj_t *s_tv = nullptr;
 lv_obj_t *s_dotsRow = nullptr;
+lv_obj_t *s_dock = nullptr;
 lv_obj_t *s_dots[kMaxPages] = {nullptr};
 int s_pages = 0;
 int s_page = 0;
@@ -87,6 +89,53 @@ void tileLongPressed(lv_event_t *e) {
   lv_indev_t *in = lv_indev_get_act();
   if (in) lv_indev_wait_release(in);
   infoToast((AppId)(intptr_t)lv_event_get_user_data(e));
+}
+
+void binTileClicked(lv_event_t *e) {
+  int idx = (int)(intptr_t)lv_event_get_user_data(e);
+  const BinApps::Entry *en = BinApps::at(idx);
+  if (!en) return;
+  AppManager::launch(AppId::AppStore, makeIntent("launch_bin_app", en->path));
+}
+
+void binTileLongPressed(lv_event_t *e) {
+  lv_indev_t *in = lv_indev_get_act();
+  if (in) lv_indev_wait_release(in);
+  int idx = (int)(intptr_t)lv_event_get_user_data(e);
+  const BinApps::Entry *en = BinApps::at(idx);
+  if (!en) return;
+  static char s_rmPath[128];
+  strlcpy(s_rmPath, en->path, sizeof(s_rmPath));
+  char msg[240];
+  snprintf(msg, sizeof(msg), "Remove \"%s\" from Home Screen?\n\nThe .bin file on SD (%s) is kept.", en->name, en->path);
+  Ui::confirm("Remove .bin App", msg, "Remove",
+              [](void *) {
+                if (BinApps::removeByPath(s_rmPath)) {
+                  Launcher::reloadApps();
+                  Toast::info("Removed from Home Screen");
+                }
+              },
+              nullptr, true);
+}
+
+lv_obj_t *makeBinTile(lv_obj_t *parent, const BinApps::Entry *en, int binIdx, lv_coord_t size, int iconSize) {
+  lv_obj_t *t = lv_obj_create(parent);
+  lv_obj_remove_style_all(t);
+  lv_obj_set_size(t, size, size);
+  lv_obj_add_style(t, en->accent ? Theme::accent() : Theme::tile(), 0);
+  lv_obj_add_style(t, en->accent ? Theme::accentPressed() : Theme::tilePressed(), LV_STATE_PRESSED);
+  lv_obj_set_style_radius(t, size * 2 / 7, 0);
+  lv_obj_set_style_transform_pivot_x(t, size / 2, 0);
+  lv_obj_set_style_transform_pivot_y(t, size / 2, 0);
+  lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(t, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_t *ic = VectorIcons::create(t, en->icon, iconSize, en->accent ? Theme::iconInk() : Theme::iconText());
+  lv_obj_center(ic);
+  lv_obj_clear_flag(ic, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(t, binTileClicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)binIdx);
+  lv_obj_add_event_cb(t, binTileLongPressed, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)binIdx);
+  return t;
 }
 
 lv_obj_t *makeTile(lv_obj_t *parent, const AppInfo *inf, bool accent, lv_coord_t size, int iconSize) {
@@ -185,35 +234,50 @@ void buildHeader() {
 }
 
 void buildGrid() {
+  BinApps::load();
   s_tv = lv_tileview_create(s_root);
   lv_obj_remove_style_all(s_tv);
   lv_obj_set_size(s_tv, 320, kGridH);
   lv_obj_set_pos(s_tv, 0, kHeaderH);
   lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
-  int n = AppManager::count();
-  s_pages = (n + kPerPage - 1) / kPerPage;
+  int builtinN = AppManager::count();
+  int binN = BinApps::count();
+  int totalN = builtinN + binN;
+  s_pages = (totalN + kPerPage - 1) / kPerPage;
+  if (s_pages < 1) s_pages = 1;
   if (s_pages > kMaxPages) s_pages = kMaxPages;
   for (int p = 0; p < s_pages; ++p) {
     lv_obj_t *page = lv_tileview_add_tile(s_tv, (uint8_t)p, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);
     for (int s = 0; s < kPerPage; ++s) {
       int idx = p * kPerPage + s;
-      if (idx >= n) break;
-      const AppInfo *inf = AppManager::at(idx);
-      if (!inf) continue;
+      if (idx >= totalN) break;
       int col = s % kCols;
       int row = s / kCols;
       lv_coord_t cx = (lv_coord_t)(col * kColW + kColW / 2);
       lv_coord_t y = (lv_coord_t)(row * kRowH + kRowTop);
-      lv_obj_t *t = makeTile(page, inf, kAccentSlot[s], kTile, 28);
-      lv_obj_set_pos(t, cx - kTile / 2, y);
+      const char *tileName = "";
+      if (idx < builtinN) {
+        const AppInfo *inf = AppManager::at(idx);
+        if (!inf) continue;
+        lv_obj_t *t = makeTile(page, inf, kAccentSlot[s], kTile, 28);
+        lv_obj_set_pos(t, cx - kTile / 2, y);
+        tileName = inf->name;
+      } else {
+        int bIdx = idx - builtinN;
+        const BinApps::Entry *en = BinApps::at(bIdx);
+        if (!en) continue;
+        lv_obj_t *t = makeBinTile(page, en, bIdx, kTile, 28);
+        lv_obj_set_pos(t, cx - kTile / 2, y);
+        tileName = en->name;
+      }
       lv_obj_t *lbl = lv_label_create(page);
       lv_obj_add_style(lbl, Theme::text(), 0);
       lv_obj_set_style_text_font(lbl, Theme::font12(), 0);
       lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
       lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
       lv_obj_set_width(lbl, kColW - 8);
-      lv_label_set_text(lbl, inf->name);
+      lv_label_set_text(lbl, tileName);
       lv_obj_set_pos(lbl, (lv_coord_t)(col * kColW + 4), y + kTile + 3);
     }
   }
@@ -238,6 +302,7 @@ void buildGrid() {
 
 void buildDock() {
   lv_obj_t *dock = lv_obj_create(s_root);
+  s_dock = dock;
   lv_obj_remove_style_all(dock);
   lv_obj_add_style(dock, Theme::tile(), 0);
   lv_obj_set_style_radius(dock, 24, 0);
@@ -320,6 +385,30 @@ void showPage(int page, bool anim) {
   lv_obj_set_tile_id(s_tv, (uint32_t)page, 0, anim ? LV_ANIM_ON : LV_ANIM_OFF);
   s_page = page;
   setDots();
+}
+
+void reloadApps() {
+  if (!s_root) return;
+  int keepPage = s_page;
+  if (s_tv) {
+    lv_obj_del(s_tv);
+    s_tv = nullptr;
+  }
+  if (s_dotsRow) {
+    lv_obj_del(s_dotsRow);
+    s_dotsRow = nullptr;
+  }
+  if (s_dock) {
+    lv_obj_del(s_dock);
+    s_dock = nullptr;
+  }
+  s_badgeCount = 0;
+  buildGrid();
+  buildDock();
+  if (keepPage >= s_pages) keepPage = s_pages - 1;
+  if (keepPage < 0) keepPage = 0;
+  showPage(keepPage, false);
+  refresh();
 }
 
 } // namespace Launcher

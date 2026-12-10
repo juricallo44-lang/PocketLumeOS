@@ -13,4 +13,5 @@ void setVisible(bool on);
 bool visible();
 void refresh();       // clock, subtitle, badges (called every second by the shell)
 void showPage(int page, bool anim);
+void reloadApps();    // rebuild app grid after pinning/unpinning SD .bin apps
 } // namespace Launcher

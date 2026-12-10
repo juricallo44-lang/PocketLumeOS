@@ -18,6 +18,8 @@
 
 #include "AppKit.h"
 #include "AudioService.h"
+#include "BinApps.h"
+#include "Launcher.h"
 #include "Log.h"
 #include "NetService.h"
 #include "Storage.h"
@@ -313,6 +315,11 @@ void sdFlashTask(void *) {
     return;
   }
 
+  const esp_partition_t *runPart = esp_ota_get_running_partition();
+  const esp_partition_t *targetPart = esp_ota_get_next_update_partition(runPart);
+  char targetLabel[24] = {0};
+  if (targetPart) strlcpy(targetLabel, targetPart->label, sizeof(targetLabel));
+
   s_ota.totalKb.store((uint32_t)(sz / 1024));
   if (!Update.begin((size_t)sz, U_FLASH)) {
     Storage::lock();
@@ -365,6 +372,7 @@ void sdFlashTask(void *) {
     return;
   }
 
+  if (targetLabel[0]) BinApps::recordFlashed(path, (uint32_t)sz, targetLabel);
   s_ota.pct.store(100);
   s_ota.state.store((int)OtaState::Done);
   Log::printf("ota: SD .bin flash complete, reboot pending");
@@ -386,20 +394,22 @@ public:
     bins_ = static_cast<BinEntry *>(heap_caps_calloc(kMaxBins, sizeof(BinEntry), MALLOC_CAP_SPIRAM));
     scanInstalled();
     scanSdBins();
-    if (intentIs(in, "flash_bin") && in.str[0]) tab_ = TabSdBin;
+    if ((intentIs(in, "flash_bin") || intentIs(in, "launch_bin_app")) && in.str[0]) tab_ = TabSdBin;
     buildShell();
     timer_ = lv_timer_create([](lv_timer_t *t) { static_cast<AppStoreApp *>(t->user_data)->tick(); }, 250, this);
     if (tab_ == TabBrowse) fetchCatalog();
-    if (intentIs(in, "flash_bin") && in.str[0]) promptFlashBinPath(in.str);
+    if (intentIs(in, "launch_bin_app") && in.str[0]) launchBinApp(in.str);
+    else if (intentIs(in, "flash_bin") && in.str[0]) promptFlashBinPath(in.str);
   }
 
   void onIntent(const Intent &in) override {
-    if (intentIs(in, "flash_bin") && in.str[0]) {
+    if ((intentIs(in, "flash_bin") || intentIs(in, "launch_bin_app")) && in.str[0]) {
       running_ = false;
       tab_ = TabSdBin;
       scanSdBins();
       buildShell();
-      promptFlashBinPath(in.str);
+      if (intentIs(in, "launch_bin_app")) launchBinApp(in.str);
+      else promptFlashBinPath(in.str);
     }
   }
 
@@ -874,17 +884,163 @@ private:
     scheduleRebuild();
   }
 
+  void bootOtherSlotNow() {
+    const esp_partition_t *r = esp_ota_get_running_partition();
+    const esp_partition_t *o = esp_ota_get_next_update_partition(r);
+    if (o && esp_ota_set_boot_partition(o) == ESP_OK) {
+      Toast::success("Booting firmware...");
+      lv_timer_create(
+          [](lv_timer_t *t) {
+            lv_timer_del(t);
+            esp_restart();
+          },
+          350, nullptr);
+    } else {
+      Toast::error("Could not switch slot");
+    }
+  }
+
+  void launchBinApp(const char *path) {
+    if (!path || !path[0]) return;
+    if (!Storage::sdMounted()) Storage::remountSd();
+    int64_t sz = Storage::fileSize(path);
+    const esp_partition_t *r = esp_ota_get_running_partition();
+    const esp_partition_t *o = esp_ota_get_next_update_partition(r);
+    esp_app_desc_t desc = {};
+    if (sz > 0 && o && BinApps::isAlreadyFlashed(path, (uint32_t)sz, o->label) &&
+        esp_ota_get_partition_description(o, &desc) == ESP_OK) {
+      strlcpy(pendingBinPath_, path, sizeof(pendingBinPath_));
+      int idx = BinApps::findByPath(path);
+      const char *appName = idx >= 0 ? BinApps::at(idx)->name : Storage::baseName(path);
+      char title[48], msg[192];
+      snprintf(title, sizeof(title), "Launch %s", appName);
+      snprintf(msg, sizeof(msg),
+               "\"%s\" is already loaded in the OTA slot!\n\nInstant Boot starts in <1s without re-flashing.\n"
+               "Return to PocketlumeOS: RESET + hold BOOT 2s.",
+               appName);
+      Ui::choice(title, msg, "Instant Boot", "Re-Flash",
+                 [](void *ud, int ans) {
+                   auto *s = static_cast<AppStoreApp *>(ud);
+                   if (ans == 1) s->bootOtherSlotNow();
+                   else if (ans == 0) s->startSdFlash(s->pendingBinPath_);
+                 },
+                 this);
+      return;
+    }
+    if (sz <= 0) {
+      Toast::error("SD .bin file not found - insert SD card");
+      return;
+    }
+    promptFlashBinPath(path);
+  }
+
   void promptFlashBinPath(const char *path) {
     strlcpy(pendingBinPath_, path, sizeof(pendingBinPath_));
-    char msg[192];
-    snprintf(msg, sizeof(msg), "Flash \"%s\" into the other OTA slot and reboot?\n\nUse an ESP32-S3 app .bin (not .factory.bin).",
+    char msg[210];
+    snprintf(msg, sizeof(msg),
+             "Flash \"%s\" into the other OTA slot and reboot?\n\n"
+             "Return to PocketlumeOS anytime: tap RESET, then hold BOOT for 2s.",
              Storage::baseName(path));
-    Ui::confirm("Flash & Boot .bin?", msg, "Flash",
-                [](void *ud) {
-                  auto *s = static_cast<AppStoreApp *>(ud);
-                  s->startSdFlash(s->pendingBinPath_);
-                },
-                this);
+    bool alreadyPinned = BinApps::findByPath(path) >= 0;
+    if (!alreadyPinned) {
+      Ui::choice("SD .bin Firmware", msg, "Flash & Boot", "Turn into App",
+                 [](void *ud, int ans) {
+                   auto *s = static_cast<AppStoreApp *>(ud);
+                   if (ans == 1) s->startSdFlash(s->pendingBinPath_);
+                   else if (ans == 0) s->openPinBinSheet(s->pendingBinPath_);
+                 },
+                 this);
+    } else {
+      Ui::confirm("Flash & Boot .bin?", msg, "Flash",
+                  [](void *ud) {
+                    auto *s = static_cast<AppStoreApp *>(ud);
+                    s->startSdFlash(s->pendingBinPath_);
+                  },
+                  this);
+    }
+  }
+
+  static constexpr int kPinIconCount = 8;
+  static constexpr IconId kPinIcons[kPinIconCount] = {
+      IconId::Wifi, IconId::Reaction, IconId::Binary, IconId::Compass,
+      IconId::Settings, IconId::Games, IconId::Password, IconId::Flashlight,
+  };
+  char pinPath_[128] = {0};
+  int pinIconIdx_ = 0;
+  bool pinAccent_ = true;
+  lv_obj_t *pinNameTa_ = nullptr;
+  lv_obj_t *pinIconBtns_[kPinIconCount] = {nullptr};
+
+  void openPinBinSheet(const char *path) {
+    if (!path || !path[0]) return;
+    strlcpy(pinPath_, path, sizeof(pinPath_));
+    char defName[24];
+    int existing = BinApps::findByPath(path);
+    if (existing >= 0) {
+      const BinApps::Entry *en = BinApps::at(existing);
+      strlcpy(defName, en->name, sizeof(defName));
+      pinAccent_ = en->accent;
+      pinIconIdx_ = 0;
+      for (int i = 0; i < kPinIconCount; ++i)
+        if (kPinIcons[i] == en->icon) pinIconIdx_ = i;
+    } else {
+      BinApps::suggestName(path, defName, sizeof(defName));
+      pinIconIdx_ = 0;
+      pinAccent_ = true;
+    }
+
+    lv_obj_t *col = Ui::sheet("Turn .bin into Home App", 336);
+    Ui::label(col, "App Name:", Theme::small());
+    pinNameTa_ = Ui::input(col, "e.g. Marauder", Ui::InputKind::Text, 20);
+    lv_textarea_set_text(pinNameTa_, defName);
+
+    Ui::label(col, "Choose Icon:", Theme::small());
+    lv_obj_t *r1 = Ui::row(col, 8);
+    lv_obj_set_width(r1, lv_pct(100));
+    lv_obj_set_flex_align(r1, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *r2 = Ui::row(col, 8);
+    lv_obj_set_width(r2, lv_pct(100));
+    lv_obj_set_flex_align(r2, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    for (int i = 0; i < kPinIconCount; ++i) {
+      RowCtx *rc = allocCtx(i, 0);
+      lv_obj_t *b = Ui::vecButton(
+          i < 4 ? r1 : r2, kPinIcons[i],
+          [](void *ud) {
+            auto *x = static_cast<RowCtx *>(ud);
+            x->self->pinIconIdx_ = x->idx;
+            for (int k = 0; k < kPinIconCount; ++k) {
+              if (!x->self->pinIconBtns_[k]) continue;
+              Ui::styleAsAccent(x->self->pinIconBtns_[k], k == x->self->pinIconIdx_);
+            }
+          },
+          rc, 48, i == pinIconIdx_);
+      pinIconBtns_[i] = b;
+    }
+
+    Ui::toggleRow(col, "Accent Tile Color", pinAccent_,
+                  [](void *ud, int on) { static_cast<AppStoreApp *>(ud)->pinAccent_ = (on != 0); }, this);
+
+    lv_obj_t *saveBtn = Ui::button(
+        col, existing >= 0 ? "Update Home App" : "Add to Home Screen", true,
+        [](void *ud) {
+          auto *s = static_cast<AppStoreApp *>(ud);
+          const char *nm = s->pinNameTa_ ? lv_textarea_get_text(s->pinNameTa_) : "";
+          char clean[24];
+          strlcpy(clean, nm, sizeof(clean));
+          if (!clean[0]) BinApps::suggestName(s->pinPath_, clean, sizeof(clean));
+          if (BinApps::upsert(clean, s->pinPath_, kPinIcons[s->pinIconIdx_], s->pinAccent_)) {
+            Ui::closeModal();
+            Launcher::reloadApps();
+            Toast::success("Added to Home Screen!");
+            s->scheduleRebuild();
+          } else {
+            Toast::error("Max 12 .bin apps reached");
+          }
+        },
+        this);
+    lv_obj_set_width(saveBtn, lv_pct(100));
+    lv_obj_set_height(saveBtn, 42);
   }
 
   void buildSdBinTab() {
@@ -896,11 +1052,50 @@ private:
     }
 
     lv_obj_t *info = makeCard(body_, 4);
-    Ui::labelWrap(info, "SD .bin Launcher", Theme::title());
+    Ui::labelWrap(info, "SD .bin Apps & Launcher", Theme::title());
     Ui::labelWrap(info,
-                  "Put ESP32-S3 app .bin files in /sd or /sd/bins (not .factory.bin).\n"
-                  "To return to PocketlumeOS from ANY .bin: tap RESET, then hold BOOT for 2 seconds.",
+                  "Put ESP32-S3 app .bin files (like Marauder) in /sd, /sd/bins, or /sd/apps.\n"
+                  "Tap '+ App' to pin any .bin onto your Home Screen! Return to PocketlumeOS: RESET + hold BOOT 2s.",
                   Theme::small());
+
+    // Installed Home Screen .bin Apps
+    int pinnedN = BinApps::count();
+    if (pinnedN > 0) {
+      Ui::sectionTitle(body_, "HOME SCREEN .BIN APPS");
+      for (int i = 0; i < pinnedN; ++i) {
+        const BinApps::Entry *en = BinApps::at(i);
+        if (!en) continue;
+        lv_obj_t *c = makeCard(body_, 4);
+        Ui::labelWrap(c, en->name, Theme::text());
+        Ui::labelWrap(c, en->path, Theme::small());
+        lv_obj_t *row = Ui::row(c, 8);
+        lv_obj_set_width(row, lv_pct(100));
+        RowCtx *rcLaunch = allocCtx(i, 1);
+        lv_obj_t *lb = Ui::button(
+            row, LV_SYMBOL_PLAY " Launch", true,
+            [](void *ud) {
+              auto *x = static_cast<RowCtx *>(ud);
+              const BinApps::Entry *e = BinApps::at(x->idx);
+              if (e) x->self->launchBinApp(e->path);
+            },
+            rcLaunch);
+        lv_obj_set_flex_grow(lb, 1);
+
+        RowCtx *rcRm = allocCtx(i, 2);
+        lv_obj_t *rb = Ui::button(
+            row, "Remove", false,
+            [](void *ud) {
+              auto *x = static_cast<RowCtx *>(ud);
+              if (BinApps::removeAt(x->idx)) {
+                Launcher::reloadApps();
+                Toast::info("Removed from Home Screen");
+                x->self->scheduleRebuild();
+              }
+            },
+            rcRm);
+        lv_obj_set_width(rb, 86);
+      }
+    }
 
     const esp_partition_t *run = esp_ota_get_running_partition();
     const esp_partition_t *other = esp_ota_get_next_update_partition(run);
@@ -912,21 +1107,12 @@ private:
       Ui::labelWrap(sc, slotTitle, Theme::text());
       lv_obj_t *sb = Ui::button(
           sc, LV_SYMBOL_REFRESH " Boot Other Slot", false,
-          [](void *) {
+          [](void *ud) {
             Ui::confirm("Boot other OTA slot?", "Switches immediately to the firmware already in the other OTA slot.",
                         "Boot",
-                        [](void *) {
-                          const esp_partition_t *r = esp_ota_get_running_partition();
-                          const esp_partition_t *o = esp_ota_get_next_update_partition(r);
-                          if (o && esp_ota_set_boot_partition(o) == ESP_OK) {
-                            esp_restart();
-                          } else {
-                            Toast::error("Could not switch slot");
-                          }
-                        },
-                        nullptr);
+                        [](void *u) { static_cast<AppStoreApp *>(u)->bootOtherSlotNow(); }, ud);
           },
-          nullptr);
+          this);
       lv_obj_set_width(sb, lv_pct(100));
     }
 
@@ -951,22 +1137,38 @@ private:
       return;
     }
 
+    Ui::sectionTitle(body_, "SD CARD .BIN FILES");
     for (int i = 0; i < binCount_; ++i) {
       const BinEntry &b = bins_[i];
+      bool pinned = BinApps::findByPath(b.path) >= 0;
+      bool cached = other && BinApps::isAlreadyFlashed(b.path, b.size, other->label);
       lv_obj_t *c = makeCard(body_, 4);
       Ui::labelWrap(c, b.name, Theme::text());
-      char sz[24], meta[80];
+      char sz[24], meta[96];
       fmtBytes(b.size, sz, sizeof(sz));
-      snprintf(meta, sizeof(meta), "%s  \xE2\x80\xA2  %s", b.folder, sz);
+      snprintf(meta, sizeof(meta), "%s  \xE2\x80\xA2  %s%s", b.folder, sz, cached ? "  \xE2\x80\xA2  Ready (<1s)" : "");
       Ui::labelWrap(c, meta, Theme::small());
-      RowCtx *rc = allocCtx(i, 0);
-      lv_obj_t *btn = Ui::button(c, LV_SYMBOL_PLAY " Flash & Boot", true,
+
+      lv_obj_t *row = Ui::row(c, 8);
+      lv_obj_set_width(row, lv_pct(100));
+
+      RowCtx *rcBoot = allocCtx(i, 0);
+      lv_obj_t *btn = Ui::button(row, cached ? LV_SYMBOL_PLAY " Boot" : LV_SYMBOL_PLAY " Flash", true,
                                  [](void *ud) {
                                    auto *x = static_cast<RowCtx *>(ud);
-                                   x->self->promptFlashBinPath(x->self->bins_[x->idx].path);
+                                   x->self->launchBinApp(x->self->bins_[x->idx].path);
                                  },
-                                 rc);
-      lv_obj_set_width(btn, lv_pct(100));
+                                 rcBoot);
+      lv_obj_set_flex_grow(btn, 1);
+
+      RowCtx *rcPin = allocCtx(i, 1);
+      lv_obj_t *pinBtn = Ui::button(row, pinned ? "Edit App" : "+ App", false,
+                                    [](void *ud) {
+                                      auto *x = static_cast<RowCtx *>(ud);
+                                      x->self->openPinBinSheet(x->self->bins_[x->idx].path);
+                                    },
+                                    rcPin);
+      lv_obj_set_width(pinBtn, 94);
     }
   }
 
