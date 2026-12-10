@@ -48,7 +48,7 @@ lv_obj_t *makeGameBar(lv_obj_t *root, const char *title, void (*onBack)(void *),
 
 namespace {
 
-enum GameCat : uint8_t { CatBoard = 1, CatCard = 2, CatPuzzle = 3 };
+enum GameCat : uint8_t { CatBoard = 1, CatPuzzle = 2 };
 
 struct GameEntry {
   const char *name;
@@ -60,10 +60,8 @@ struct GameEntry {
 };
 
 constexpr GameEntry kGames[] = {
-    // Featured flagship games
-    {"Chess", "Legal moves, AI & Chess.com timer", "1P/2P", CatBoard, true, &gamesui::createChessView},
-    {"UNO No Mercy", "Stack +10, Roulette, 7-0, 25 KO", "2-4P", CatCard, true, &gamesui::createUnoView},
-    {"Murlan", "54-card Albanian game, Bombs & Jokers", "2-6P", CatCard, true, &gamesui::createMurlanView},
+    // Featured flagship board games
+    {"Chess", "Legal moves, Elo bots & Chess.com timer", "1P/2P", CatBoard, true, &gamesui::createChessView},
     {"Ludo", "4-color race, stars & captures", "2-4P", CatBoard, true, &gamesui::createLudoView},
     // Classic Board Games
     {"Checkers", "Forced jumps, multi-jump & kings", "1P/2P", CatBoard, false, &gamesui::createCheckersView},
@@ -77,14 +75,7 @@ constexpr GameEntry kGames[] = {
     {"Battleship", "8x8 naval fleet hunt vs AI", "1P", CatBoard, false, &gamesui::createBattleshipView},
     {"Mastermind", "Crack the 4-color peg code", "1P", CatBoard, false, &gamesui::createMastermindView},
     {"Tic-Tac-Toe", "Classic 3x3 vs unbeatable AI", "1P/2P", CatBoard, false, &gamesui::createTicTacToeView},
-    // Classic Card Games
-    {"Blackjack 21", "Hit, stand, double & dealer 17", "Cards", CatCard, false, &gamesui::createBlackjackView},
-    {"Solitaire", "Klondike 7-column tableau", "Cards", CatCard, false, &gamesui::createSolitaireView},
-    {"Crazy Eights", "Match suit or rank, wild 8s", "4P Bot", CatCard, false, &gamesui::createCrazyEightsView},
-    {"5-Card Poker", "Hold & draw jacks-or-better", "Cards", CatCard, false, &gamesui::createVideoPokerView},
-    {"War", "Fast-paced deck battle & ties", "Cards", CatCard, false, &gamesui::createWarView},
-    {"Higher or Lower", "Guess the next card streak", "Cards", CatCard, false, &gamesui::createHiLoView},
-    // Tabletop & Board Puzzles
+    // Board Puzzles
     {"Peg Solitaire", "33-hole classic jump board", "1P", CatPuzzle, false, &gamesui::createPegSolitaireView},
     {"Lights Out", "Toggle cross lights to clear", "1P", CatPuzzle, false, &gamesui::createLightsOutView},
     {"Minesweeper", "Clear mines with flags & chords", "1P", CatPuzzle, false, &gamesui::createMinesweeperView},
@@ -123,7 +114,7 @@ private:
   lv_obj_t *root_ = nullptr;
   lv_obj_t *list_ = nullptr;
   gamesui::GameView *active_ = nullptr;
-  int tab_ = 0; // 0=All, 1=Board, 2=Cards, 3=Puzzle
+  int tab_ = 0; // 0=All, 1=Board, 2=Puzzle
 
   struct LaunchCtx {
     GamesApp *app;
@@ -163,11 +154,11 @@ private:
 
   void showHub() {
     clearRoot();
-    Ui::header(root_, "Games (25)");
+    Ui::header(root_, "Games (17)");
 
-    static const char *const kTabs[4] = {"All", "Board", "Cards", "Puzzle"};
+    static const char *const kTabs[3] = {"All", "Board", "Puzzle"};
     lv_obj_t *tabs = Ui::tabs(
-        root_, kTabs, 4, tab_,
+        root_, kTabs, 3, tab_,
         [](void *ud, int idx) {
           auto *s = static_cast<GamesApp *>(ud);
           s->tab_ = idx;
@@ -192,9 +183,8 @@ private:
     o.right = kGames[i].tag;
     o.chevron = true;
     o.accentIcon = accentIcon;
-    if (kGames[i].cat == CatCard) o.icon = IconId::Colors;
-    else if (kGames[i].cat == CatPuzzle) o.icon = IconId::Game2048;
-    else o.icon = (i == 3) ? IconId::Dice : IconId::Games;
+    if (kGames[i].cat == CatPuzzle) o.icon = IconId::Game2048;
+    else o.icon = (i == 1) ? IconId::Dice : IconId::Games;
     Ui::listRow(list_, kGames[i].name, o,
                 [](void *ud) {
                   auto *c = static_cast<LaunchCtx *>(ud);
@@ -215,10 +205,6 @@ private:
       Ui::sectionTitle(list_, "BOARD GAMES");
       for (int i = 0; i < kGameCount; ++i)
         if (!kGames[i].featured && kGames[i].cat == CatBoard) addRow(i, false);
-
-      Ui::sectionTitle(list_, "CARD GAMES");
-      for (int i = 0; i < kGameCount; ++i)
-        if (!kGames[i].featured && kGames[i].cat == CatCard) addRow(i, false);
 
       Ui::sectionTitle(list_, "BOARD PUZZLES");
       for (int i = 0; i < kGameCount; ++i)

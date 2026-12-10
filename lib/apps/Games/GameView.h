@@ -22,11 +22,9 @@ public:
 lv_obj_t *makeGameBar(lv_obj_t *root, const char *title, void (*onBack)(void *), void *backUd,
                       const char *rightLabel = nullptr, void (*onRight)(void *) = nullptr, void *rightUd = nullptr);
 
-// Flagship views
+// Flagship board views
 GameView *createChessView();
-GameView *createUnoView();
 GameView *createLudoView();
-GameView *createMurlanView();
 
 // Classic strategy views (StrategyViews.cpp)
 GameView *createCheckersView();
@@ -43,14 +41,6 @@ GameView *createSnakesLaddersView();
 GameView *createBattleshipView();
 GameView *createMinesweeperView();
 GameView *createMemoryView();
-
-// Card & extra board game views (CardGameViews.cpp)
-GameView *createBlackjackView();
-GameView *createSolitaireView();
-GameView *createCrazyEightsView();
-GameView *createVideoPokerView();
-GameView *createWarView();
-GameView *createHiLoView();
 GameView *createPegSolitaireView();
 GameView *createLightsOutView();
 GameView *createMastermindView();

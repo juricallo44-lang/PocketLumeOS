@@ -1209,6 +1209,378 @@ private:
   }
 };
 
+// ================================================================== 7. PEG SOLITAIRE
+class PegSolitaireView : public GameView {
+public:
+  void mount(lv_obj_t *root, GameHost host) override {
+    root_ = root;
+    host_ = host;
+    build();
+  }
+  void unmount() override { root_ = nullptr; }
+
+private:
+  lv_obj_t *root_ = nullptr;
+  GameHost host_{};
+  PegSolitaireGame game_;
+  int selR_ = -1, selC_ = -1;
+  lv_obj_t *statusLbl_ = nullptr;
+  lv_obj_t *holes_[7][7] = {{nullptr}};
+
+  struct CellCtx {
+    PegSolitaireView *self;
+    int r, c;
+  };
+  CellCtx ctx_[7][7];
+
+  void build() {
+    lv_obj_clean(root_);
+    game_.reset();
+    selR_ = selC_ = -1;
+
+    makeGameBar(root_, "Peg Solitaire",
+                [](void *ud) {
+                  auto *s = static_cast<PegSolitaireView *>(ud);
+                  if (s->host_.exitToHub) s->host_.exitToHub(s->host_.ud);
+                },
+                this, "New", [](void *ud) { static_cast<PegSolitaireView *>(ud)->build(); }, this);
+
+    statusLbl_ = Ui::label(root_, "", Theme::text());
+    lv_obj_set_width(statusLbl_, 300);
+    lv_obj_set_style_text_align(statusLbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(statusLbl_, 10, 46);
+
+    constexpr int kStep = 40;
+    constexpr int kBoard = kStep * 7; // 280
+    lv_obj_t *board = lv_obj_create(root_);
+    lv_obj_remove_style_all(board);
+    lv_obj_set_size(board, kBoard, kBoard);
+    lv_obj_set_pos(board, (320 - kBoard) / 2, 86);
+    lv_obj_set_style_bg_color(board, lv_color_hex(0x7C4D2B), 0);
+    lv_obj_set_style_bg_opa(board, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(board, 24, 0);
+    lv_obj_clear_flag(board, LV_OBJ_FLAG_SCROLLABLE);
+
+    for (int r = 0; r < 7; ++r) {
+      for (int c = 0; c < 7; ++c) {
+        holes_[r][c] = nullptr;
+        if (game_.cell[r][c] < 0) continue;
+        lv_obj_t *h = lv_obj_create(board);
+        lv_obj_remove_style_all(h);
+        lv_obj_set_size(h, 30, 30);
+        lv_obj_set_pos(h, c * kStep + 5, r * kStep + 5);
+        lv_obj_set_style_radius(h, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
+        lv_obj_add_flag(h, LV_OBJ_FLAG_CLICKABLE);
+        ctx_[r][c] = {this, r, c};
+        lv_obj_add_event_cb(
+            h,
+            [](lv_event_t *e) {
+              auto *cx = static_cast<CellCtx *>(lv_event_get_user_data(e));
+              cx->self->onTap(cx->r, cx->c);
+            },
+            LV_EVENT_CLICKED, &ctx_[r][c]);
+        holes_[r][c] = h;
+      }
+    }
+
+    lv_obj_t *hint = Ui::label(root_, "Jump pegs over neighbors until only 1 remains!", Theme::small());
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -16);
+    refresh();
+  }
+
+  void onTap(int r, int c) {
+    if (game_.over) return;
+    if (selR_ >= 0 && game_.canJump(selR_, selC_, r, c)) {
+      game_.jump(selR_, selC_, r, c);
+      selR_ = selC_ = -1;
+      AudioService::playTone(620, 28, 35);
+      refresh();
+      if (game_.won) AudioService::playSequence(SoundId::Success);
+      return;
+    }
+    if (game_.cell[r][c] == 1) {
+      selR_ = r;
+      selC_ = c;
+      refresh();
+    }
+  }
+
+  void refresh() {
+    char st[48];
+    if (game_.won) strlcpy(st, "PERFECT! Only 1 peg left!", sizeof(st));
+    else if (game_.over) snprintf(st, sizeof(st), "No moves left (%d pegs remaining)", (int)game_.pegsLeft);
+    else snprintf(st, sizeof(st), "Pegs Remaining: %d", (int)game_.pegsLeft);
+    lv_label_set_text(statusLbl_, st);
+
+    for (int r = 0; r < 7; ++r) {
+      for (int c = 0; c < 7; ++c) {
+        if (!holes_[r][c]) continue;
+        int8_t v = game_.cell[r][c];
+        bool isDest = (selR_ >= 0 && game_.canJump(selR_, selC_, r, c));
+        if (v == 1) {
+          lv_obj_set_style_bg_color(holes_[r][c], (r == selR_ && c == selC_) ? lv_color_hex(0xFACC15) : lv_color_hex(0xF8FAFC),
+                                    0);
+          lv_obj_set_style_border_color(holes_[r][c], lv_color_hex(0x334155), 0);
+          lv_obj_set_style_border_width(holes_[r][c], 2, 0);
+        } else {
+          lv_obj_set_style_bg_color(holes_[r][c], isDest ? lv_color_hex(0x4ADE80) : lv_color_hex(0x4A2E1A), 0);
+          lv_obj_set_style_border_width(holes_[r][c], isDest ? 2 : 0, 0);
+          lv_obj_set_style_border_color(holes_[r][c], lv_color_white(), 0);
+        }
+      }
+    }
+  }
+};
+
+// ================================================================== 8. LIGHTS OUT
+class LightsOutView : public GameView {
+public:
+  void mount(lv_obj_t *root, GameHost host) override {
+    root_ = root;
+    host_ = host;
+    build();
+  }
+  void unmount() override { root_ = nullptr; }
+
+private:
+  lv_obj_t *root_ = nullptr;
+  GameHost host_{};
+  LightsOutGame game_;
+  uint8_t level_ = 1;
+  lv_obj_t *statusLbl_ = nullptr;
+  lv_obj_t *tiles_[5][5] = {{nullptr}};
+
+  struct CellCtx {
+    LightsOutView *self;
+    int r, c;
+  };
+  CellCtx ctx_[5][5];
+
+  void build() {
+    lv_obj_clean(root_);
+    game_.reset(level_, Kit::randBelow(0xFFFFFFFFu));
+
+    makeGameBar(root_, "Lights Out",
+                [](void *ud) {
+                  auto *s = static_cast<LightsOutView *>(ud);
+                  if (s->host_.exitToHub) s->host_.exitToHub(s->host_.ud);
+                },
+                this, "New",
+                [](void *ud) {
+                  auto *s = static_cast<LightsOutView *>(ud);
+                  s->game_.reset(s->level_, Kit::randBelow(0xFFFFFFFFu));
+                  s->refresh();
+                },
+                this);
+
+    statusLbl_ = Ui::label(root_, "", Theme::text());
+    lv_obj_set_width(statusLbl_, 300);
+    lv_obj_set_style_text_align(statusLbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(statusLbl_, 10, 48);
+
+    constexpr int kSz = 52, kGap = 6;
+    constexpr int kBoard = kSz * 5 + kGap * 4; // 284
+    lv_obj_t *board = Ui::plain(root_);
+    lv_obj_set_size(board, kBoard, kBoard);
+    lv_obj_set_pos(board, (320 - kBoard) / 2, 86);
+
+    for (int r = 0; r < 5; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        lv_obj_t *t = lv_obj_create(board);
+        lv_obj_remove_style_all(t);
+        lv_obj_set_size(t, kSz, kSz);
+        lv_obj_set_pos(t, c * (kSz + kGap), r * (kSz + kGap));
+        lv_obj_set_style_radius(t, 10, 0);
+        lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+        ctx_[r][c] = {this, r, c};
+        lv_obj_add_event_cb(
+            t,
+            [](lv_event_t *e) {
+              auto *cx = static_cast<CellCtx *>(lv_event_get_user_data(e));
+              LightsOutView *s = cx->self;
+              s->game_.press(cx->r, cx->c);
+              AudioService::playTone(540, 25, 30);
+              if (s->game_.solved) {
+                AudioService::playSequence(SoundId::Success);
+                ++s->level_;
+                s->game_.reset(s->level_, Kit::randBelow(0xFFFFFFFFu));
+              }
+              s->refresh();
+            },
+            LV_EVENT_CLICKED, &ctx_[r][c]);
+        tiles_[r][c] = t;
+      }
+    }
+
+    lv_obj_t *hint = Ui::label(root_, "Tap a light to toggle it and its 4 neighbors off", Theme::small());
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -16);
+    refresh();
+  }
+
+  void refresh() {
+    char st[48];
+    snprintf(st, sizeof(st), "Level %u   |   Moves: %u", (unsigned)level_, (unsigned)game_.moves);
+    lv_label_set_text(statusLbl_, st);
+    for (int r = 0; r < 5; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        bool on = game_.cell[r][c] != 0;
+        lv_obj_set_style_bg_color(tiles_[r][c], on ? lv_color_hex(0xFACC15) : Theme::pal().tile, 0);
+        lv_obj_set_style_border_color(tiles_[r][c], on ? lv_color_hex(0xFEF08A) : Theme::pal().divider, 0);
+        lv_obj_set_style_border_width(tiles_[r][c], 2, 0);
+      }
+    }
+  }
+};
+
+// ================================================================== 9. MASTERMIND
+class MastermindView : public GameView {
+public:
+  void mount(lv_obj_t *root, GameHost host) override {
+    root_ = root;
+    host_ = host;
+    build();
+  }
+  void unmount() override { root_ = nullptr; }
+
+private:
+  static constexpr uint32_t kPegHex[6] = {0xEF4444, 0x3B82F6, 0x22C55E, 0xFACC15, 0xA855F7, 0xF97316};
+
+  lv_obj_t *root_ = nullptr;
+  GameHost host_{};
+  MastermindGame game_;
+  uint8_t cur_[4] = {0, 1, 2, 3};
+  lv_obj_t *statusLbl_ = nullptr;
+  lv_obj_t *histBox_ = nullptr;
+  lv_obj_t *curBtns_[4] = {nullptr};
+
+  struct IdxCtx {
+    MastermindView *self;
+    int idx;
+  };
+  IdxCtx slotCtx_[4];
+
+  void build() {
+    lv_obj_clean(root_);
+    game_.reset(Kit::randBelow(0xFFFFFFFFu));
+    cur_[0] = 0;
+    cur_[1] = 1;
+    cur_[2] = 2;
+    cur_[3] = 3;
+
+    makeGameBar(root_, "Mastermind",
+                [](void *ud) {
+                  auto *s = static_cast<MastermindView *>(ud);
+                  if (s->host_.exitToHub) s->host_.exitToHub(s->host_.ud);
+                },
+                this, "New", [](void *ud) { static_cast<MastermindView *>(ud)->build(); }, this);
+
+    statusLbl_ = Ui::label(root_, "Crack the 4-color code (tap pegs to cycle)", Theme::small());
+    lv_obj_set_width(statusLbl_, 304);
+    lv_obj_set_style_text_align(statusLbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(statusLbl_, 8, 42);
+
+    histBox_ = Ui::column(root_, 4);
+    lv_obj_set_size(histBox_, 304, 286);
+    lv_obj_set_pos(histBox_, 8, 64);
+    lv_obj_set_style_pad_all(histBox_, 6, 0);
+
+    // Bottom guess bar (y=356..424)
+    lv_obj_t *bar = Ui::row(root_, 8);
+    lv_obj_set_size(bar, 304, 58);
+    lv_obj_set_pos(bar, 8, 362);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    for (int i = 0; i < 4; ++i) {
+      lv_obj_t *b = lv_obj_create(bar);
+      lv_obj_remove_style_all(b);
+      lv_obj_set_size(b, 44, 44);
+      lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+      lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+      lv_obj_set_style_border_color(b, lv_color_white(), 0);
+      lv_obj_set_style_border_width(b, 2, 0);
+      lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+      slotCtx_[i] = {this, i};
+      lv_obj_add_event_cb(
+          b,
+          [](lv_event_t *e) {
+            auto *cx = static_cast<IdxCtx *>(lv_event_get_user_data(e));
+            MastermindView *s = cx->self;
+            if (s->game_.isOver()) return;
+            s->cur_[cx->idx] = (uint8_t)((s->cur_[cx->idx] + 1) % MastermindGame::kColors);
+            AudioService::playTone(460 + (uint16_t)(s->cur_[cx->idx] * 40), 20, 25);
+            s->refresh();
+          },
+          LV_EVENT_CLICKED, &slotCtx_[i]);
+      curBtns_[i] = b;
+    }
+
+    lv_obj_t *chk = Ui::button(bar, "Check", true,
+                               [](void *ud) {
+                                 auto *s = static_cast<MastermindView *>(ud);
+                                 if (s->game_.isOver()) {
+                                   s->build();
+                                   return;
+                                 }
+                                 s->game_.submit(s->cur_);
+                                 AudioService::playTone(620, 30, 35);
+                                 if (s->game_.status == 1) AudioService::playSequence(SoundId::Success);
+                                 else if (s->game_.status == -1) AudioService::playSequence(SoundId::Error);
+                                 s->refresh();
+                               },
+                               this);
+    lv_obj_set_size(chk, 86, 44);
+    refresh();
+  }
+
+  void refresh() {
+    for (int i = 0; i < 4; ++i) lv_obj_set_style_bg_color(curBtns_[i], lv_color_hex(kPegHex[cur_[i]]), 0);
+
+    if (game_.status == 1) lv_label_set_text(statusLbl_, "CRACKED IT! Tap Check for new code!");
+    else if (game_.status == -1) lv_label_set_text(statusLbl_, "Out of tries! Secret shown at bottom.");
+    else {
+      char st[48];
+      snprintf(st, sizeof(st), "Try %d/%d - Exact(Grn) / Misplaced(Wht)", (int)game_.row + 1, MastermindGame::kMaxRows);
+      lv_label_set_text(statusLbl_, st);
+    }
+
+    lv_obj_clean(histBox_);
+    for (int r = 0; r < game_.row; ++r) {
+      lv_obj_t *row = Ui::row(histBox_, 8);
+      lv_obj_set_size(row, 290, 30);
+      lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+      lv_obj_t *pegs = Ui::row(row, 8);
+      for (int c = 0; c < 4; ++c) {
+        lv_obj_t *p = lv_obj_create(pegs);
+        lv_obj_remove_style_all(p);
+        lv_obj_set_size(p, 24, 24);
+        lv_obj_set_style_radius(p, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(p, lv_color_hex(kPegHex[game_.guess[r][c]]), 0);
+        lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+      }
+
+      char fb[24];
+      snprintf(fb, sizeof(fb), "Exact:%u  Near:%u", (unsigned)game_.exact[r], (unsigned)game_.partial[r]);
+      Ui::label(row, fb, Theme::small());
+    }
+
+    if (game_.status == -1) {
+      lv_obj_t *sr = Ui::row(histBox_, 8);
+      Ui::label(sr, "Secret:", Theme::small());
+      for (int c = 0; c < 4; ++c) {
+        lv_obj_t *p = lv_obj_create(sr);
+        lv_obj_remove_style_all(p);
+        lv_obj_set_size(p, 22, 22);
+        lv_obj_set_style_radius(p, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(p, lv_color_hex(kPegHex[game_.secret[c]]), 0);
+        lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+      }
+    }
+  }
+};
+
 } // namespace
 
 GameView *createDotsBoxesView() { return new (std::nothrow) DotsBoxesView(); }
@@ -1217,5 +1589,8 @@ GameView *createSnakesLaddersView() { return new (std::nothrow) SnakesLaddersVie
 GameView *createBattleshipView() { return new (std::nothrow) BattleshipView(); }
 GameView *createMinesweeperView() { return new (std::nothrow) MinesweeperView(); }
 GameView *createMemoryView() { return new (std::nothrow) MemoryView(); }
+GameView *createPegSolitaireView() { return new (std::nothrow) PegSolitaireView(); }
+GameView *createLightsOutView() { return new (std::nothrow) LightsOutView(); }
+GameView *createMastermindView() { return new (std::nothrow) MastermindView(); }
 
 } // namespace gamesui

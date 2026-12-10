@@ -1409,4 +1409,125 @@ void MemoryGame::resolveMismatch() {
   }
 }
 
+// ================================================================== 13. Peg Solitaire
+void PegSolitaireGame::reset() {
+  for (int r = 0; r < 7; ++r) {
+    for (int c = 0; c < 7; ++c) {
+      bool corner = (r < 2 || r > 4) && (c < 2 || c > 4);
+      cell[r][c] = corner ? -1 : 1;
+    }
+  }
+  cell[3][3] = 0; // Center hole starts empty
+  pegsLeft = 32;
+  over = false;
+  won = false;
+}
+
+bool PegSolitaireGame::canJump(int fr, int fc, int tr, int tc) const {
+  if (fr < 0 || fr >= 7 || fc < 0 || fc >= 7 || tr < 0 || tr >= 7 || tc < 0 || tc >= 7) return false;
+  if (cell[fr][fc] != 1 || cell[tr][tc] != 0) return false;
+  int dr = tr - fr, dc = tc - fc;
+  if (!((dr == 0 && (dc == 2 || dc == -2)) || (dc == 0 && (dr == 2 || dr == -2)))) return false;
+  int mr = (fr + tr) / 2, mc = (fc + tc) / 2;
+  return cell[mr][mc] == 1;
+}
+
+bool PegSolitaireGame::hasAnyMove() const {
+  static constexpr int8_t kD[4][2] = {{-2, 0}, {2, 0}, {0, -2}, {0, 2}};
+  for (int r = 0; r < 7; ++r)
+    for (int c = 0; c < 7; ++c)
+      if (cell[r][c] == 1)
+        for (int d = 0; d < 4; ++d)
+          if (canJump(r, c, r + kD[d][0], c + kD[d][1])) return true;
+  return false;
+}
+
+bool PegSolitaireGame::jump(int fr, int fc, int tr, int tc) {
+  if (!canJump(fr, fc, tr, tc)) return false;
+  cell[fr][fc] = 0;
+  cell[(fr + tr) / 2][(fc + tc) / 2] = 0;
+  cell[tr][tc] = 1;
+  --pegsLeft;
+  if (!hasAnyMove()) {
+    over = true;
+    won = (pegsLeft == 1);
+  }
+  return true;
+}
+
+// ================================================================== 14. Lights Out
+void LightsOutGame::reset(uint8_t lvl, uint32_t seed) {
+  memset(cell, 0, sizeof(cell));
+  level = lvl < 1 ? 1 : lvl;
+  rng = seed ? seed : 0x10101010u;
+  int presses = 4 + (level > 12 ? 12 : level);
+  for (int i = 0; i < presses; ++i) {
+    int r = (int)(xorshift32(rng) % 5);
+    int c = (int)(xorshift32(rng) % 5);
+    press(r, c);
+  }
+  bool any = false;
+  for (int r = 0; r < 5; ++r)
+    for (int c = 0; c < 5; ++c)
+      if (cell[r][c]) any = true;
+  if (!any) press(2, 2);
+  moves = 0;
+  solved = false;
+}
+
+void LightsOutGame::press(int r, int c) {
+  if (r < 0 || r >= 5 || c < 0 || c >= 5) return;
+  static constexpr int8_t kD[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+  for (int d = 0; d < 5; ++d) {
+    int nr = r + kD[d][0], nc = c + kD[d][1];
+    if (nr >= 0 && nr < 5 && nc >= 0 && nc < 5) cell[nr][nc] ^= 1;
+  }
+  ++moves;
+  bool any = false;
+  for (int i = 0; i < 5; ++i)
+    for (int j = 0; j < 5; ++j)
+      if (cell[i][j]) any = true;
+  solved = !any;
+}
+
+// ================================================================== 15. Mastermind
+void MastermindGame::reset(uint32_t seed) {
+  uint32_t rng = seed ? seed : 0x5EC4E711u;
+  for (int i = 0; i < kCols; ++i) secret[i] = (uint8_t)(xorshift32(rng) % kColors);
+  memset(guess, 0, sizeof(guess));
+  memset(exact, 0, sizeof(exact));
+  memset(partial, 0, sizeof(partial));
+  row = 0;
+  status = 0;
+}
+
+bool MastermindGame::submit(const uint8_t code[kCols]) {
+  if (isOver() || row >= kMaxRows) return false;
+  uint8_t secUsed[kCols] = {0}, gUsed[kCols] = {0};
+  uint8_t ex = 0, pa = 0;
+  for (int i = 0; i < kCols; ++i) {
+    guess[row][i] = code[i] % kColors;
+    if (guess[row][i] == secret[i]) {
+      ++ex;
+      secUsed[i] = gUsed[i] = 1;
+    }
+  }
+  for (int i = 0; i < kCols; ++i) {
+    if (gUsed[i]) continue;
+    for (int j = 0; j < kCols; ++j) {
+      if (!secUsed[j] && guess[row][i] == secret[j]) {
+        ++pa;
+        secUsed[j] = 1;
+        break;
+      }
+    }
+  }
+  exact[row] = ex;
+  partial[row] = pa;
+  ++row;
+  if (ex == kCols) status = 1;
+  else if (row >= kMaxRows) status = -1;
+  return true;
+}
+
 } // namespace oslogic

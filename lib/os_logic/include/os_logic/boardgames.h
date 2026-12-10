@@ -1,6 +1,7 @@
-// Pure engines for 12 classic board & tabletop games:
+// Pure engines for 15 classic board & puzzle games:
 // Checkers, Connect Four, Othello, Mancala, Gomoku, Tic-Tac-Toe,
-// Dots & Boxes, Nine Men's Morris, Snakes & Ladders, Battleship, Minesweeper, Memory Match.
+// Dots & Boxes, Nine Men's Morris, Snakes & Ladders, Battleship, Minesweeper, Memory Match,
+// Peg Solitaire, Lights Out, Mastermind.
 #pragma once
 #include <stdint.h>
 
@@ -249,6 +250,50 @@ struct MemoryGame {
   // Flip a card. Returns: 0=ignored, 1=first card, 2=matched pair, -1=mismatch (call resolveMismatch after delay)
   int flip(int idx);
   void resolveMismatch();
+};
+
+// ------------------------------------------------------------------ 13. Peg Solitaire (33-hole English)
+struct PegSolitaireGame {
+  // -1=invalid corner, 0=empty hole, 1=peg
+  int8_t cell[7][7] = {{0}};
+  int8_t pegsLeft = 32;
+  bool over = false;
+  bool won = false;
+
+  void reset();
+  bool canJump(int fr, int fc, int tr, int tc) const;
+  bool jump(int fr, int fc, int tr, int tc);
+  bool hasAnyMove() const;
+};
+
+// ------------------------------------------------------------------ 14. Lights Out (5x5)
+struct LightsOutGame {
+  uint8_t cell[5][5] = {{0}}; // 0=off, 1=on
+  uint16_t moves = 0;
+  uint8_t level = 1;
+  bool solved = false;
+  uint32_t rng = 1;
+
+  void reset(uint8_t lvl, uint32_t seed);
+  void press(int r, int c);
+};
+
+// ------------------------------------------------------------------ 15. Mastermind (4 pegs, 6 colors, 8 rows)
+struct MastermindGame {
+  static constexpr int kCols = 4;
+  static constexpr int kColors = 6;
+  static constexpr int kMaxRows = 8;
+
+  uint8_t secret[kCols] = {0};
+  uint8_t guess[kMaxRows][kCols] = {{0}};
+  uint8_t exact[kMaxRows] = {0};   // right color, right position
+  uint8_t partial[kMaxRows] = {0}; // right color, wrong position
+  int8_t row = 0;
+  int8_t status = 0; // 0=playing, 1=won, -1=lost
+
+  void reset(uint32_t seed);
+  bool isOver() const { return status != 0; }
+  bool submit(const uint8_t code[kCols]);
 };
 
 } // namespace oslogic

@@ -2,11 +2,8 @@
 #include <unity.h>
 
 #include "os_logic/boardgames.h"
-#include "os_logic/cardgames.h"
 #include "os_logic/chess.h"
 #include "os_logic/ludo.h"
-#include "os_logic/murlan.h"
-#include "os_logic/unonomercy.h"
 
 using namespace oslogic;
 
@@ -119,74 +116,6 @@ static void test_chess_clock_and_ai() {
     TEST_ASSERT_TRUE(g.chooseAiMove(elos[ply % 4], 100u + (uint32_t)ply, m));
     TEST_ASSERT_TRUE(g.makeMove(m.from, m.to, m.promo ? m.promo : 5));
   }
-}
-
-static void test_uno_no_mercy() {
-  UnoNoMercyGame g;
-  bool bots[4] = {false, false, false, false};
-  g.reset(4, bots, 12345);
-
-  // Setup stacking test: top discard Red 5, P0 has Red +2, P1 has Blue +4 and Red +2, P2 has Wild +10
-  g.discard[0] = {UNO_RED, UK_5};
-  g.discardCount = 1;
-  g.activeColor = UNO_RED;
-  g.turn = 0;
-  g.handCount[0] = 2;
-  g.hands[0][0] = {UNO_RED, UK_DRAW2};
-  g.hands[0][1] = {UNO_GREEN, UK_3};
-
-  g.handCount[1] = 3;
-  g.hands[1][0] = {UNO_BLUE, UK_DRAW4};
-  g.hands[1][1] = {UNO_RED, UK_DRAW2};
-  g.hands[1][2] = {UNO_RED, UK_9};
-
-  g.handCount[2] = 2;
-  g.hands[2][0] = {UNO_WILD, UK_WILD_DRAW10};
-  g.hands[2][1] = {UNO_YELLOW, UK_1};
-
-  TEST_ASSERT_TRUE(g.playCard(0)); // P0 plays +2 -> stack=2
-  TEST_ASSERT_EQUAL_UINT16(2, g.pendingDraw);
-  TEST_ASSERT_EQUAL_INT8(1, g.turn);
-  TEST_ASSERT_FALSE(g.canPlayCard(1, 2)); // Red 9 blocked during stack
-  TEST_ASSERT_TRUE(g.canPlayCard(1, 0));  // Blue +4 allowed on +2!
-  TEST_ASSERT_TRUE(g.playCard(0));        // P1 stacks +4 -> stack=6, minStack=4
-  TEST_ASSERT_EQUAL_UINT16(6, g.pendingDraw);
-  TEST_ASSERT_EQUAL_UINT8(4, g.minStackDraw);
-  TEST_ASSERT_TRUE(g.playCard(0, UNO_GREEN)); // P2 stacks Wild +10 -> stack=16!
-  TEST_ASSERT_EQUAL_UINT16(16, g.pendingDraw);
-  TEST_ASSERT_EQUAL_INT8(3, g.turn);
-
-  // Give P3 10 cards so taking +16 triggers 25-card Mercy Knockout!
-  g.handCount[3] = 10;
-  for (int i = 0; i < 10; ++i) g.hands[3][i] = {UNO_BLUE, UK_1};
-  g.drawAction();
-  TEST_ASSERT_TRUE(g.eliminated[3]);
-  TEST_ASSERT_EQUAL_INT(3, g.aliveCount());
-
-  // Test Skip Everyone + Discard All + 7 swap + 0 rotate
-  g.turn = 0;
-  g.activeColor = UNO_RED;
-  g.discard[g.discardCount - 1] = {UNO_RED, UK_1};
-  g.handCount[0] = 4;
-  g.hands[0][0] = {UNO_RED, UK_SKIP_ALL};
-  g.hands[0][1] = {UNO_RED, UK_DISCARD_ALL};
-  g.hands[0][2] = {UNO_RED, UK_8};
-  g.hands[0][3] = {UNO_BLUE, UK_7};
-  TEST_ASSERT_TRUE(g.playCard(0)); // Skip Everyone -> still P0's turn!
-  TEST_ASSERT_EQUAL_INT8(0, g.turn);
-  TEST_ASSERT_TRUE(g.playCard(0)); // Discard All Red -> drops Red 8 too, only Blue 7 remains!
-  TEST_ASSERT_EQUAL_UINT8(1, g.handCount[0]);
-  TEST_ASSERT_EQUAL_UINT8(UK_7, g.hands[0][0].kind);
-
-  // Full bot game terminates cleanly
-  bool allBots[4] = {true, true, true, true};
-  g.reset(4, allBots, 999);
-  int steps = 0;
-  while (!g.isOver() && steps < 1000) {
-    g.stepBot();
-    ++steps;
-  }
-  TEST_ASSERT_TRUE(g.isOver());
 }
 
 static void test_ludo() {
@@ -336,59 +265,7 @@ static void test_classic_board_games() {
   TEST_ASSERT_EQUAL_UINT8(1, mem.score[0]);
 }
 
-static void test_card_and_extra_board_games() {
-  // Blackjack
-  BlackjackGame bj;
-  bj.init(42);
-  PlayingCard aceKing[2] = {{0, 1}, {1, 13}};
-  TEST_ASSERT_EQUAL_INT(21, BlackjackGame::handValue(aceKing, 2));
-  PlayingCard softBust[3] = {{0, 1}, {1, 9}, {2, 5}};
-  TEST_ASSERT_EQUAL_INT(15, BlackjackGame::handValue(softBust, 3));
-  TEST_ASSERT_TRUE(bj.deal());
-  if (bj.phase == BlackjackPhase::PlayerTurn) TEST_ASSERT_TRUE(bj.stand());
-  TEST_ASSERT_EQUAL_INT((int)BlackjackPhase::RoundOver, (int)bj.phase);
-
-  // Klondike Solitaire
-  SolitaireGame sol;
-  sol.reset(123);
-  TEST_ASSERT_EQUAL_UINT8(24, sol.stockCount);
-  sol.drawStock();
-  TEST_ASSERT_EQUAL_UINT8(23, sol.stockCount);
-  TEST_ASSERT_EQUAL_UINT8(1, sol.wasteCount);
-
-  // Crazy Eights (4 bots finish cleanly)
-  CrazyEightsGame c8;
-  bool c8Bots[4] = {true, true, true, true};
-  c8.reset(4, c8Bots, 99);
-  int steps = 0;
-  while (!c8.isOver() && steps < 600) {
-    c8.stepBot();
-    ++steps;
-  }
-  TEST_ASSERT_TRUE(c8.isOver());
-
-  // 5-Card Draw Poker hand evaluation
-  PlayingCard rf[5] = {{0, 10}, {0, 11}, {0, 12}, {0, 13}, {0, 1}};
-  const char *name = nullptr;
-  TEST_ASSERT_EQUAL_INT(250, VideoPokerGame::evaluateHand(rf, &name));
-  PlayingCard fh[5] = {{0, 7}, {1, 7}, {2, 7}, {0, 2}, {3, 2}};
-  TEST_ASSERT_EQUAL_INT(9, VideoPokerGame::evaluateHand(fh, &name));
-
-  // War
-  WarGame war;
-  war.reset(55);
-  war.flipRound();
-  TEST_ASSERT_TRUE(war.hasCards);
-  TEST_ASSERT_EQUAL_INT(52, war.n1 + war.n2);
-
-  // Higher or Lower
-  HiLoGame hl;
-  hl.reset(77);
-  hl.current = {0, 2}; // 2 is lowest -> Higher is almost always safe (or tie)
-  hl.deck[hl.deckTop] = {1, 13};
-  TEST_ASSERT_TRUE(hl.guess(true));
-  TEST_ASSERT_EQUAL_INT(1, hl.streak);
-
+static void test_extra_board_puzzles() {
   // Peg Solitaire
   PegSolitaireGame peg;
   peg.reset();
@@ -419,78 +296,11 @@ static void test_card_and_extra_board_games() {
   TEST_ASSERT_EQUAL_INT8(1, mm.status);
 }
 
-static void test_murlan() {
-  // 1. Combo detection & Illegal Move Stopper
-  MurlanCard bj = {4, 16}, rj = {5, 17};
-  MurlanCard pairJokers[2] = {bj, rj};
-  TEST_ASSERT_EQUAL_UINT8(MC_INVALID, analyzeMurlanCombo(pairJokers, 2).kind); // Jokers can't pair!
-
-  MurlanCard wrap[5] = {{0, 13}, {1, 14}, {2, 15}, {3, 3}, {0, 4}}; // K-A-2-3-4 illegal
-  TEST_ASSERT_EQUAL_UINT8(MC_INVALID, analyzeMurlanCombo(wrap, 5).kind);
-
-  MurlanCard stLow[5] = {{0, 14}, {1, 15}, {2, 3}, {3, 4}, {0, 5}}; // A-2-3-4-5
-  MurlanCombo cLow = analyzeMurlanCombo(stLow, 5);
-  TEST_ASSERT_EQUAL_UINT8(MC_STRAIGHT, cLow.kind);
-  TEST_ASSERT_EQUAL_UINT8(5, cLow.highRank);
-
-  MurlanCard st2[5] = {{0, 15}, {1, 3}, {2, 4}, {3, 5}, {0, 6}}; // 2-3-4-5-6
-  MurlanCombo c2 = analyzeMurlanCombo(st2, 5);
-  TEST_ASSERT_EQUAL_UINT8(MC_STRAIGHT, c2.kind);
-  TEST_ASSERT_EQUAL_UINT8(6, c2.highRank);
-  TEST_ASSERT_TRUE(murlanCanBeat(cLow, c2));
-  TEST_ASSERT_FALSE(murlanCanBeat(c2, cLow));
-
-  // Red Joker beats Black Joker beats 2, and BOMB beats Red Joker!
-  MurlanCombo sTwo = {MC_SINGLE, 1, 15};
-  MurlanCombo sBJ = {MC_SINGLE, 1, 16};
-  MurlanCombo sRJ = {MC_SINGLE, 1, 17};
-  MurlanCombo bomb4 = {MC_BOMB, 4, 4};
-  MurlanCombo bomb9 = {MC_BOMB, 4, 9};
-  TEST_ASSERT_TRUE(murlanCanBeat(sTwo, sBJ));
-  TEST_ASSERT_TRUE(murlanCanBeat(sBJ, sRJ));
-  TEST_ASSERT_TRUE(murlanCanBeat(sRJ, bomb4));   // Bomb beats Red Joker!
-  TEST_ASSERT_FALSE(murlanCanBeat(bomb4, sRJ));  // Red Joker CANNOT beat a Bomb!
-  TEST_ASSERT_TRUE(murlanCanBeat(bomb4, bomb9)); // Higher Bomb beats lower Bomb!
-  TEST_ASSERT_FALSE(murlanCanBeat(bomb9, bomb4));
-
-  // 2. Game state: 3S opening enforcement & illegal pass blocker
-  MurlanGame g;
-  bool bots[6] = {false, false, false, false, false, false};
-  g.reset(4, bots, 123);
-  int starter = g.turn;
-  int idx3S = -1, idxOther = -1;
-  for (int i = 0; i < g.handCount[starter]; ++i) {
-    if (g.hands[starter][i].is3OfSpades()) idx3S = i;
-    else if (idxOther < 0) idxOther = i;
-  }
-  TEST_ASSERT_TRUE(idx3S >= 0);
-  char err[64] = {0};
-  TEST_ASSERT_FALSE(g.pass(err, sizeof(err)));                       // Cannot pass on free lead!
-  TEST_ASSERT_FALSE(g.playSelected(1u << idxOther, err, sizeof(err))); // Must include 3S!
-  TEST_ASSERT_TRUE(g.playSelected(1u << idx3S, err, sizeof(err)));   // Legal 3S opening!
-
-  // 3. Multi-player full bot games (2P, 4P, and 6P) terminate cleanly without deadlock
-  bool allBots[6] = {true, true, true, true, true, true};
-  int playerCounts[3] = {2, 4, 6};
-  for (int k = 0; k < 3; ++k) {
-    g.reset(playerCounts[k], allBots, 100u + (uint32_t)k * 77u);
-    int steps = 0;
-    while (!g.isOver() && steps < 1000) {
-      g.stepBot();
-      ++steps;
-    }
-    TEST_ASSERT_TRUE(g.isOver());
-    TEST_ASSERT_EQUAL_INT8(playerCounts[k], g.finishCount);
-  }
-}
-
 void runGamesTests() {
   RUN_TEST(test_chess_legal_and_illegal_moves);
   RUN_TEST(test_chess_pins_castling_ep_promo);
   RUN_TEST(test_chess_clock_and_ai);
-  RUN_TEST(test_uno_no_mercy);
   RUN_TEST(test_ludo);
-  RUN_TEST(test_murlan);
   RUN_TEST(test_classic_board_games);
-  RUN_TEST(test_card_and_extra_board_games);
+  RUN_TEST(test_extra_board_puzzles);
 }
