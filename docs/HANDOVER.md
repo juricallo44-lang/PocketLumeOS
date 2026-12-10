@@ -33,7 +33,11 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 ## 2. Implemented Features & Recent Fixes (on `main`)
 
 ### Core OS & UI Shell (`lib/ui_shell/`)
-- **47 built-in apps** (`AppId::Count == 47` in `AppBase.h` and `AppRegistry.cpp`), including the **Games** suite (`lib/apps/Games/`) with 17 classic board and puzzle games (FIDE Chess with Chess.com-style timer, 200/500/750/1000 Elo bots & illegal-move blocking, Ludo, Checkers, Connect Four, Othello, Mancala, Gomoku, Nine Men's Morris, Snakes & Ladders, Dots & Boxes, Battleship, Mastermind, Tic-Tac-Toe, Peg Solitaire, Lights Out, Minesweeper, and Memory Match).
+- **49 built-in apps** (`AppId::Count == 49` in `AppBase.h` and `AppRegistry.cpp`), including:
+  - **Games** (`lib/apps/Games/`): 17 classic board and puzzle games (FIDE Chess with Chess.com-style timer, 200/500/750/1000 Elo bots & illegal-move blocking, Ludo, Checkers, Connect Four, Othello, Mancala, Gomoku, Nine Men's Morris, Snakes & Ladders, Dots & Boxes, Battleship, Mastermind, Tic-Tac-Toe, Peg Solitaire, Lights Out, Minesweeper, and Memory Match).
+  - **Drums** (`lib/apps/Drums/`, `AudioService.cpp`): 16-step real-time 5-voice synthesized drum machine & pocket synth (808 Kick, Snare, Hi-Hat, Clap, Synth Bass), live finger-drum pads, BPM control, 5 beat presets, and LittleFS save/load.
+  - **BT Remote** (`lib/apps/BtRemote/`): Lazy-initialized BLE HID Keyboard & Consumer Media remote (`"Pocketlume Remote"`) with **Media**, **Slides** (presentation clicker), and **Keys** (text typer + PC shortcuts) tabs — uses 0 BLE RAM until started.
+- **`.bin`-to-App Home Screen Installer (`BinApps.h/cpp`, `Launcher.cpp`, `AppStoreApp.cpp`):** Pin up to 12 ESP32-S3 `.bin` files from the SD card (e.g., ESP32 Marauder) directly onto the Home Screen as real app tiles with custom name, icon, and accent toggle, plus NVS-tracked OTA slot caching for instant `<1s` re-boot when the `.bin` is already flashed in the inactive OTA slot.
 - **Albanian & European Special Characters:** 45 anti-aliased 4-bpp fallback glyphs (`Ç Ë ç ë À–Ü à–ü €`) at sizes 12/14/16/20 (`LatinExtFonts.c`, wired in `Theme.cpp`, `Keyboard.cpp`, `os_logic/src/misc.cpp`, `aichat.cpp`).
 - **Control Center Music Controls:** Now Playing card (title, artist, Prev / Play-Pause / Next, tap to open Music) in `ControlCenter.cpp` & `MusicPlayer.cpp`.
 - **Bottom Swipe-Up Minimize:** Swiping up from the bottom bar while an app is open minimizes to Home (`HomeBar.cpp`); swiping up on Home or long-pressing opens Recents.
@@ -60,7 +64,7 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 
 ## 3. Critical Engineering Rules (Do Not Violate)
 
-1. **ESP-IDF 5.5 Flash Cache Rule:** ANY FreeRTOS task that touches NVS, LittleFS, or `Update.write()` (`NetService`, `MusicLibrary::scanTask`, `Shell::uiTask`, `SipService`, `FsJobs`, `ChatService`, `CameraLink`, `AudioService`, `otaHttpTask`, `sdFlashTask`) **MUST** have its stack in **internal RAM** (`xTaskCreatePinnedToCore`), NOT PSRAM — otherwise flash writes assert `esp_task_stack_is_sane_cache_disabled()`. Only pure-RAM tasks like `WebImage` can use PSRAM stacks.
+1. **ESP-IDF 5.5 Flash Cache Rule:** ANY FreeRTOS task that touches NVS, LittleFS, or `Update.write()` (`NetService`, `MusicLibrary::scanTask`, `Shell::uiTask`, `SipService`, `FsJobs`, `ChatService`, `CameraLink`, `AudioService`, `otaHttpTask`, `sdFlashTask`, `ble_hid_init`) **MUST** have its stack in **internal RAM** (`xTaskCreatePinnedToCore`), NOT PSRAM — otherwise flash writes assert `esp_task_stack_is_sane_cache_disabled()`. Only pure-RAM tasks like `WebImage` can use PSRAM stacks.
 2. **Internal RAM for mbedTLS:** `heap_caps_malloc_extmem_enable(512)` in `src/main.cpp` routes ≥ 512 B allocations to 8 MB PSRAM so mbedTLS always has contiguous internal RAM for HTTPS.
 3. **LVGL 8.3 Wrapping Rule:** Avoid `LV_SIZE_CONTENT` + `max_width` + `LV_LABEL_LONG_WRAP` (it clips horizontally). Use explicit pixel widths (`lv_txt_get_size`) or full-width `lv_pct(100)` inside sized cards.
 4. **Code Style & Verification:** C++17, no exceptions/RTTI (`new (std::nothrow)`), **0 warnings** (`-Wall -Wextra`). Before releasing, verify all 5 targets:

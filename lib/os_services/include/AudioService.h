@@ -26,6 +26,9 @@ oslogic::EqSettings savedEq();             // music/eq from NVS (defaults when u
 void seekMs(uint32_t ms);
 void playChiptune(uint8_t track);
 void playPattern(const ChipPattern &p, bool loop);
+void playDrums(const DrumPattern &p);
+void updateDrums(const DrumPattern &p);
+void triggerDrum(uint8_t voice, uint8_t note = 36);
 void startRecord(const char *path);
 void stopRecord();
 void setVolume(uint8_t pct);

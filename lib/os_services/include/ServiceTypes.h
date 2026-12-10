@@ -64,6 +64,9 @@ enum class AudioOp : uint8_t {
   PlayMp3,     // ptr = path; i = start position in ms
   SetEq,       // ptr = oslogic::EqSettings copy
   SeekMs,      // i = position in ms (WAV and MP3)
+  PlayDrums,   // ptr = DrumPattern copy
+  UpdateDrums, // ptr = DrumPattern copy (live update without resetting beat)
+  TriggerDrum, // u8 = voice (0=Kick, 1=Snare, 2=Hat, 3=Clap, 4=Bass), i = MIDI note for bass
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,
@@ -85,6 +88,12 @@ struct AudioCmd {
 struct ChipPattern {
   uint8_t bpm;
   uint8_t notes[4][16]; // MIDI note, 0 = rest (voice 3 = noise: non-zero = hit)
+};
+
+// 16-step, 5-track pattern for the Drum Machine (0=Kick, 1=Snare, 2=HiHat, 3=Clap, 4=Bass MIDI)
+struct DrumPattern {
+  uint8_t bpm;
+  uint8_t steps[5][16];
 };
 
 // ------------------------------------------------------------------ chat / intercom / mail

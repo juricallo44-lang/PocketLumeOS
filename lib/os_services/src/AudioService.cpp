@@ -209,7 +209,7 @@ void renderFx(int16_t *buf, int frames) {
 }
 
 // ---------------------------------------------------------------- main sources
-enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3 };
+enum class Main { None, Wav, Chip, Pattern, Drums, Record, Monitor, Call, Sip, Mp3 };
 Main s_main = Main::None;
 bool s_paused = false;
 
@@ -659,6 +659,136 @@ void chipBegin(uint8_t bpm) {
   for (auto &v : s_cv) v = ChipVoice();
 }
 
+// ---------------------------------------------------------------- drum machine synth (5 voices)
+struct DrumSynthState {
+  uint32_t kickLeft = 0, kickLen = 1, kickPhase = 0;
+  uint32_t snareLeft = 0, snareLen = 1, snarePhase = 0;
+  uint32_t hatLeft = 0, hatLen = 1;
+  uint32_t clapLeft = 0, clapLen = 1;
+  uint32_t bassLeft = 0, bassLen = 1, bassPhase = 0, bassInc = 0;
+  uint32_t lfsr = 0x5A3Cu;
+};
+DrumSynthState s_ds;
+DrumPattern s_drumPat = {};
+uint32_t s_drumStepSamples = 0, s_drumStepLeft = 0;
+int s_drumStep = 0;
+
+bool drumsAnyVoiceActive() {
+  return s_ds.kickLeft || s_ds.snareLeft || s_ds.hatLeft || s_ds.clapLeft || s_ds.bassLeft;
+}
+
+void triggerDrumVoice(uint8_t voice, uint8_t note) {
+  uint32_t rate = AudioHal::rate();
+  switch (voice) {
+  case 0: // 808/909 Kick
+    s_ds.kickLen = rate * 140 / 1000;
+    s_ds.kickLeft = s_ds.kickLen;
+    s_ds.kickPhase = 0;
+    break;
+  case 1: // Snare
+    s_ds.snareLen = rate * 130 / 1000;
+    s_ds.snareLeft = s_ds.snareLen;
+    s_ds.snarePhase = 0;
+    break;
+  case 2: // Closed Hi-Hat
+    s_ds.hatLen = rate * 42 / 1000;
+    s_ds.hatLeft = s_ds.hatLen;
+    break;
+  case 3: // Clap
+    s_ds.clapLen = rate * 115 / 1000;
+    s_ds.clapLeft = s_ds.clapLen;
+    break;
+  case 4: { // Punchy Synth Bass
+    uint8_t m = note ? note : 36;
+    s_ds.bassLen = rate * 180 / 1000;
+    s_ds.bassLeft = s_ds.bassLen;
+    s_ds.bassPhase = 0;
+    s_ds.bassInc = midiInc(m, rate);
+    break;
+  }
+  default: break;
+  }
+}
+
+void drumUpdateTempo() {
+  uint32_t rate = AudioHal::rate();
+  uint8_t bpm = s_drumPat.bpm < 50 ? 50 : (s_drumPat.bpm > 220 ? 220 : s_drumPat.bpm);
+  s_drumStepSamples = rate * 60 / bpm / 4;
+  if (s_drumStepSamples < 256) s_drumStepSamples = 256;
+}
+
+void mixDrumVoices(int16_t *buf, int frames, bool advanceSeq) {
+  uint32_t rate = AudioHal::rate();
+  for (int i = 0; i < frames; ++i) {
+    if (advanceSeq) {
+      if (s_drumStepLeft == 0) {
+        s_patStep = (int8_t)s_drumStep;
+        for (uint8_t v = 0; v < 4; ++v)
+          if (s_drumPat.steps[v][s_drumStep]) triggerDrumVoice(v, 0);
+        if (s_drumPat.steps[4][s_drumStep]) triggerDrumVoice(4, s_drumPat.steps[4][s_drumStep]);
+        s_drumStep = (s_drumStep + 1) & 15;
+        s_drumStepLeft = s_drumStepSamples;
+      }
+      --s_drumStepLeft;
+    }
+
+    // Advance LFSR noise once per sample
+    uint32_t bit = ((s_ds.lfsr ^ (s_ds.lfsr >> 1) ^ (s_ds.lfsr >> 2) ^ (s_ds.lfsr >> 7)) & 1u);
+    s_ds.lfsr = (s_ds.lfsr >> 1) | (bit << 15);
+    int32_t nz = (s_ds.lfsr & 1u) ? 1 : -1;
+
+    int32_t mix = 0;
+    if (s_ds.kickLeft) {
+      // Exponential-like pitch sweep: ~190 Hz down to ~48 Hz
+      uint32_t prog = (s_ds.kickLeft * 256u) / s_ds.kickLen; // 256 -> 0
+      uint32_t hz = 48u + (prog * prog * 150u) / 65536u;
+      s_ds.kickPhase += (uint32_t)(((uint64_t)hz << 32) / rate);
+      int32_t s = s_sine[s_ds.kickPhase >> 24];
+      int32_t env = (int32_t)((s_ds.kickLeft * 11500u) / s_ds.kickLen);
+      mix += (s * env) >> 15;
+      --s_ds.kickLeft;
+    }
+    if (s_ds.snareLeft) {
+      uint32_t prog = (s_ds.snareLeft * 256u) / s_ds.snareLen;
+      uint32_t hz = 135u + (prog * 90u) / 256u;
+      s_ds.snarePhase += (uint32_t)(((uint64_t)hz << 32) / rate);
+      int32_t body = (s_sine[s_ds.snarePhase >> 24] * (int32_t)(prog * 22u)) >> 15;
+      int32_t hiss = nz * (int32_t)((prog * prog * 6800u) / 65536u);
+      mix += body + hiss;
+      --s_ds.snareLeft;
+    }
+    if (s_ds.hatLeft) {
+      uint32_t prog = (s_ds.hatLeft * 256u) / s_ds.hatLen;
+      int32_t amp = (int32_t)((prog * prog * 4200u) / 65536u);
+      mix += ((i & 1) ? nz : -nz) * amp;
+      --s_ds.hatLeft;
+    }
+    if (s_ds.clapLeft) {
+      uint32_t elapsed = s_ds.clapLen - s_ds.clapLeft;
+      uint32_t ms = (elapsed * 1000u) / rate;
+      // Triple burst at 0, 12, 24 ms then decaying tail
+      int32_t burst = (ms < 8 || (ms >= 12 && ms < 20) || (ms >= 24 && ms < 32)) ? 6800 : 3600;
+      int32_t env = (int32_t)((s_ds.clapLeft * (uint32_t)burst) / s_ds.clapLen);
+      mix += nz * env;
+      --s_ds.clapLeft;
+    }
+    if (s_ds.bassLeft) {
+      s_ds.bassPhase += s_ds.bassInc;
+      // Saw + sub-square blend for warm analog pocket bass
+      int32_t saw = (int32_t)((s_ds.bassPhase >> 16) - 32768u);
+      int32_t sub = (s_ds.bassPhase & 0x80000000u) ? 14000 : -14000;
+      int32_t env = (int32_t)((s_ds.bassLeft * 5600u) / s_ds.bassLen);
+      mix += (((saw / 2 + sub / 2) * env) >> 15);
+      --s_ds.bassLeft;
+    }
+
+    int32_t l = (int32_t)buf[i * 2] + mix;
+    int32_t r = (int32_t)buf[i * 2 + 1] + mix;
+    buf[i * 2] = clamp16(l);
+    buf[i * 2 + 1] = clamp16(r);
+  }
+}
+
 // ---------------------------------------------------------------- recorder
 FILE *s_rec = nullptr;
 uint32_t s_recBytes = 0;
@@ -859,7 +989,7 @@ void setMain(Main m) {
   if (s_main == Main::Record && m != Main::Record) stopRecordInternal(true);
   s_main = m;
   s_paused = false;
-  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3);
+  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Drums || m == Main::Mp3);
   if (m != Main::Wav && m != Main::Mp3) {
     s_fmtRate = 0;
     s_fmtBitrate = 0;
@@ -992,6 +1122,31 @@ void handle(AudioCmd &c) {
     postState(AudioPlayState::Playing);
     break;
   }
+  case AudioOp::PlayDrums: {
+    setMain(Main::None);
+    const DrumPattern *p = static_cast<const DrumPattern *>(c.ptr);
+    if (p) s_drumPat = *p;
+    AudioHal::setRate(kChipRate);
+    drumUpdateTempo();
+    s_drumStep = 0;
+    s_drumStepLeft = 0;
+    s_ds = DrumSynthState();
+    setMain(Main::Drums);
+    postState(AudioPlayState::Playing);
+    break;
+  }
+  case AudioOp::UpdateDrums: {
+    const DrumPattern *p = static_cast<const DrumPattern *>(c.ptr);
+    if (p) {
+      s_drumPat = *p;
+      drumUpdateTempo();
+    }
+    break;
+  }
+  case AudioOp::TriggerDrum:
+    if (s_main == Main::None && AudioHal::rate() != kChipRate) AudioHal::setRate(kChipRate);
+    triggerDrumVoice(c.u8, (uint8_t)c.i);
+    break;
   case AudioOp::Record: {
     setMain(Main::None);
     const char *path = static_cast<const char *>(c.ptr);
@@ -1038,7 +1193,8 @@ void handle(AudioCmd &c) {
     }
     break;
   case AudioOp::Pause:
-    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3) {
+    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Drums ||
+        s_main == Main::Mp3) {
       s_paused = true;
       postState(AudioPlayState::Paused);
     }
@@ -1128,7 +1284,7 @@ AudioCmd cmd(AudioOp op) {
   return c;
 }
 
-bool isActive() { return fxActive() || (s_main != Main::None && !s_paused); }
+bool isActive() { return fxActive() || drumsAnyVoiceActive() || (s_main != Main::None && !s_paused); }
 
 void renderCall(bool &needOut) {
   if (s_talking) {
@@ -1243,6 +1399,12 @@ void task(void *) {
         }
       }
       break;
+    case Main::Drums:
+      if (!s_paused) {
+        needOut = true;
+        mixDrumVoices(s_frame, kChunk, true);
+      }
+      break;
     case Main::Record:
     case Main::Monitor:
       renderInput();
@@ -1256,6 +1418,10 @@ void task(void *) {
       renderSip(needOut);
       break;
     case Main::None:
+      if (drumsAnyVoiceActive()) {
+        needOut = true;
+        mixDrumVoices(s_frame, kChunk, false);
+      }
       break;
     }
     if (needOut) {
@@ -1370,6 +1536,31 @@ void playPattern(const ChipPattern &p, bool loop) {
   send(c);
 }
 
+void playDrums(const DrumPattern &p) {
+  DrumPattern *copy = static_cast<DrumPattern *>(EventBus::alloc(sizeof(DrumPattern)));
+  if (!copy) return;
+  *copy = p;
+  AudioCmd c = cmd(AudioOp::PlayDrums);
+  c.ptr = copy;
+  send(c);
+}
+
+void updateDrums(const DrumPattern &p) {
+  DrumPattern *copy = static_cast<DrumPattern *>(EventBus::alloc(sizeof(DrumPattern)));
+  if (!copy) return;
+  *copy = p;
+  AudioCmd c = cmd(AudioOp::UpdateDrums);
+  c.ptr = copy;
+  send(c);
+}
+
+void triggerDrum(uint8_t voice, uint8_t note) {
+  AudioCmd c = cmd(AudioOp::TriggerDrum);
+  c.u8 = voice;
+  c.i = note;
+  send(c);
+}
+
 void startRecord(const char *path) {
   AudioCmd c = cmd(AudioOp::Record);
   c.ptr = EventBus::dupString(path);
@@ -1457,7 +1648,8 @@ void sipEnd() {
 
 AudioPlayState state() { return s_state; }
 bool mainActive() {
-  return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3;
+  return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Drums ||
+         s_main == Main::Mp3;
 }
 uint32_t positionMs() { return s_posMs; }
 uint32_t durationMs() { return s_durMs; }

@@ -57,6 +57,8 @@ AppBase *createWalletApp();
 AppBase *createAiAssistantApp();
 AppBase *createAppStoreApp();
 AppBase *createGamesApp();
+AppBase *createDrumsApp();
+AppBase *createBtRemoteApp();
 
 #define OS_FACTORY_Phone (&createPhoneApp)
 #define OS_FACTORY_Messages (&createMessagesApp)
@@ -105,3 +107,5 @@ AppBase *createGamesApp();
 #define OS_FACTORY_AiAssistant (&createAiAssistantApp)
 #define OS_FACTORY_AppStore (&createAppStoreApp)
 #define OS_FACTORY_Games (&createGamesApp)
+#define OS_FACTORY_Drums (&createDrumsApp)
+#define OS_FACTORY_BtRemote (&createBtRemoteApp)

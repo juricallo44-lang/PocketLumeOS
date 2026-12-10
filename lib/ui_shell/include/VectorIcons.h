@@ -10,7 +10,7 @@ enum class IconId : uint8_t {
   Phone = 0, Messages, Weather, News, Clock, Calculator, Notes, Files, Calendar, Contacts, Mail, Browser,
   Maps, Tasks, Reminders, Journal, Shopping, Habits, Water, Breathe, Wallet, Books, Compass, Bookmarks,
   Convert, TipSplit, Percent, Password, Morse, Binary, Colors, Flashlight, Dice, Coin, Random, Multiply,
-  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About, AiAssistant, AppStore, Games,
+  MetroRun, Reaction, Game2048, Music, Photos, Camera, Settings, About, AiAssistant, AppStore, Games, Drums, BtRemote,
   // shell / misc
   Lock, Mic, Star, Pin, Search, Person, Speaker, Wifi, Sun, Moon,
   // weather
