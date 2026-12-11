@@ -98,9 +98,9 @@ void setup() {
   // 3. PSRAM check + chip log
   logChip();
   bool psramOk = psramFound() && ESP.getPsramSize() >= 4u * 1024u * 1024u;
-  // Route general malloc/new >= 512 B to 8 MB PSRAM so internal RAM stays large
-  // and unfragmented for Wi-Fi, DMA, and mbedTLS HTTPS handshakes.
-  if (psramOk) heap_caps_malloc_extmem_enable(512);
+  // Route general malloc/new >= 128 B to 8 MB PSRAM so internal RAM stays large
+  // and unfragmented for Wi-Fi, BLE, DMA, and mbedTLS HTTPS handshakes.
+  if (psramOk) heap_caps_malloc_extmem_enable(128);
   // NVS settings are needed before the panel/touch init (variant, inversion, touch map)
   Settings::begin();
   SysSettings set = Settings::get();
@@ -157,12 +157,12 @@ void setup() {
   s_shellCfg.apps = AppRegistry::table();
   s_shellCfg.appCount = AppRegistry::count();
   spawn(0, Shell::uiTask, "ui", 16 * 1024, 5, 1, &s_shellCfg);
-  spawn(1, NetService::task, "net", 12 * 1024, 3, 0);
-  spawn(2, AudioService::task, "audio", 12 * 1024, 6, 0); // AEC runs here during SIP calls
+  spawn(1, NetService::task, "net", 10 * 1024, 3, 0);
+  spawn(2, AudioService::task, "audio", 10 * 1024, 6, 0); // AEC runs here during SIP calls
   spawn(3, ChatService::task, "chat", 6 * 1024, 4, 0);
   spawn(4, Daemon::task, "daemon", 4 * 1024, 2, 0);
-  spawn(5, FsJobs::task, "fsjob", 6 * 1024, 2, 0);
-  spawn(6, SipService::task, "sip", 8 * 1024, 4, 0);
+  spawn(5, FsJobs::task, "fsjob", 4 * 1024, 2, 0);
+  // SipService spawns its own 8 KB task lazily only when a SIP account is enabled.
   spawn(7, CameraLink::task, "cam", 6 * 1024, 3, 0);
   Log::printf("boot: setup done in %lu ms\n", (unsigned long)millis());
   // 10. the UI task shows the lock screen (or onboarding on first boot)

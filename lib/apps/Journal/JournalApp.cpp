@@ -292,11 +292,11 @@ private:
     refreshTrend();
     const char *q = lv_textarea_get_text(search_);
     int shown = 0, matched = 0;
+    char *textBuf = q[0] ? static_cast<char *>(heap_caps_malloc(kMaxText + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
     for (int i = 0; i < count_; ++i) {
       if (q[0]) {
         int mood;
-        static char text[kMaxText + 1]; // UI task only
-        if (!readEntry(entries_[i].date, mood, text, sizeof(text), nullptr) || !Kit::containsNoCase(text, q))
+        if (!textBuf || !readEntry(entries_[i].date, mood, textBuf, kMaxText + 1, nullptr) || !Kit::containsNoCase(textBuf, q))
           continue;
       }
       ++matched;
@@ -341,6 +341,7 @@ private:
           LV_EVENT_CLICKED, &ctx_[shown]);
       ++shown;
     }
+    if (textBuf) heap_caps_free(textBuf);
     if (!matched) {
       Ui::emptyState(rows_, IconId::Journal, q[0] ? "No entries match your search." : "No entries yet. Tap Today to write.");
       return;
@@ -420,10 +421,15 @@ private:
     saveEntry();
     strlcpy(editDate_, date, sizeof(editDate_));
     int mood = 3;
-    static char text[kMaxText + 1];
+    char *text = static_cast<char *>(heap_caps_malloc(kMaxText + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     editCreated_ = 0;
-    if (!readEntry(date, mood, text, sizeof(text), &editCreated_)) text[0] = 0;
-    lv_textarea_set_text(ta_, text);
+    if (text) {
+      if (!readEntry(date, mood, text, kMaxText + 1, &editCreated_)) text[0] = 0;
+      lv_textarea_set_text(ta_, text);
+      heap_caps_free(text);
+    } else {
+      lv_textarea_set_text(ta_, "");
+    }
     setMood(mood < 1 || mood > 5 ? 3 : mood);
     time_t t;
     Kit::parseIsoDate(date, t);

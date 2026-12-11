@@ -483,10 +483,24 @@ struct HidEngine {
       state.store(static_cast<uint8_t>(BtState::Off));
       return;
     }
-    BLEDevice::stopAdvertising();
-    if (getState() != BtState::Connected) {
-      state.store(static_cast<uint8_t>(BtState::Off));
-    }
+    // Fully deinit NimBLE + BT controller (release_memory=false so Start works again)
+    // to return ~50 KB of internal DRAM for HTTPS (Browser / AI Assistant).
+    BLEDevice::deinit(false);
+    initialized = false;
+    server = nullptr;
+#if defined(CONFIG_NIMBLE_ENABLED)
+    connHandle.store(BLE_HS_CONN_HANDLE_NONE);
+    s_keyHandle = 0;
+    s_mediaHandle = 0;
+    s_batHandle = 0;
+#else
+    hid = nullptr;
+    inKey = nullptr;
+    inMedia = nullptr;
+#endif
+    state.store(static_cast<uint8_t>(BtState::Off));
+    Log::printf("bt_hid: stopped, internal free %u KB\n",
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10));
   }
 
   BtState getState() const { return static_cast<BtState>(state.load()); }

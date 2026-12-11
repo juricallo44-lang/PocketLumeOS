@@ -207,18 +207,20 @@ private:
     Ui::sectionTitle(body_, "Transactions");
     int shown = 0;
     // newest first: walk the array and pick the month's items ordered by time
-    static int16_t order[kMax];
+    int16_t *order = static_cast<int16_t *>(heap_caps_malloc(sizeof(int16_t) * kMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     int n = 0;
-    for (int i = 0; i < count_; ++i)
-      if (inMonth(tx_[i])) order[n++] = (int16_t)i;
-    for (int a = 1; a < n; ++a) {
-      int16_t v = order[a];
-      int k = a - 1;
-      while (k >= 0 && tx_[order[k]].when < tx_[v].when) {
-        order[k + 1] = order[k];
-        --k;
+    if (order) {
+      for (int i = 0; i < count_; ++i)
+        if (inMonth(tx_[i])) order[n++] = (int16_t)i;
+      for (int a = 1; a < n; ++a) {
+        int16_t v = order[a];
+        int k = a - 1;
+        while (k >= 0 && tx_[order[k]].when < tx_[v].when) {
+          order[k + 1] = order[k];
+          --k;
+        }
+        order[k + 1] = v;
       }
-      order[k + 1] = v;
     }
     for (int k = 0; k < n && shown < kRowsMax; ++k, ++shown) {
       const Tx &t = tx_[order[k]];
@@ -241,6 +243,7 @@ private:
                                   &ctx_[shown]);
       lv_obj_set_style_text_color(Ui::rowRight(row), t.income ? Theme::pal().success : Theme::pal().text, 0);
     }
+    if (order) heap_caps_free(order);
     if (!n) Ui::labelWrap(body_, "No transactions this month. Tap + to add one.", Theme::muted());
     else if (n > shown) Ui::label(body_, "Showing the newest 120 of this month.", Theme::small());
 

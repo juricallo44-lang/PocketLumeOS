@@ -153,7 +153,9 @@ bool peerCopy(const uint8_t mac[6], PeerInfo &out) {
 // ---------------------------------------------------------------- UDP
 int s_sockChat = -1, s_sockMail = -1;
 bool s_udpUp = false;
-uint8_t s_udpBuf[1200];
+constexpr size_t kUdpBufBytes = 1200;
+uint8_t *s_udpBuf = nullptr;
+uint8_t *s_mailPkt = nullptr;
 
 int openSock(uint16_t port) {
   int s = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -247,7 +249,7 @@ struct Pending {
   uint32_t nextMs;
 };
 constexpr int kMaxPending = 8;
-Pending s_pend[kMaxPending];
+Pending *s_pend = nullptr;
 
 void postAck(const uint8_t mac[6], uint32_t seq, bool ok) {
   uint8_t *m = static_cast<uint8_t *>(EventBus::alloc(6));
@@ -273,11 +275,13 @@ void postMac(EventType t, const uint8_t mac[6]) {
 
 void sendReliable(const uint8_t mac[6], uint8_t type, uint32_t seq, const void *body, size_t bodyLen) {
   int slot = -1;
-  for (int i = 0; i < kMaxPending; ++i)
-    if (!s_pend[i].used) {
-      slot = i;
-      break;
-    }
+  if (s_pend) {
+    for (int i = 0; i < kMaxPending; ++i)
+      if (!s_pend[i].used) {
+        slot = i;
+        break;
+      }
+  }
   uint8_t pkt[kEspNowMax];
   size_t len = build(pkt, type, seq, body, bodyLen);
   txRaw(mac, pkt, len, kPortChat);
@@ -302,7 +306,9 @@ void sendAck(const uint8_t mac[6], uint32_t seq) {
 void callFailed();
 
 void pendingTick(uint32_t now) {
-  for (auto &p : s_pend) {
+  if (!s_pend) return;
+  for (int i = 0; i < kMaxPending; ++i) {
+    Pending &p = s_pend[i];
     if (!p.used || (int32_t)(now - p.nextMs) < 0) continue;
     if (p.tries >= kMaxRetries) {
       p.used = false;
@@ -322,7 +328,9 @@ void pendingTick(uint32_t now) {
 }
 
 void ackReceived(const uint8_t mac[6], uint32_t seq) {
-  for (auto &p : s_pend) {
+  if (!s_pend) return;
+  for (int i = 0; i < kMaxPending; ++i) {
+    Pending &p = s_pend[i];
     if (!p.used || p.seq != seq || memcmp(p.mac, mac, 6)) continue;
     p.used = false;
     if (p.type == P_TEXT) {
@@ -435,7 +443,8 @@ void mailFinish(bool ok) {
 }
 
 void mailSendChunk() {
-  static uint8_t pkt[sizeof(Hdr) + sizeof(MailChunkHdr) + kMailChunkUdp];
+  if (!s_mailPkt) return;
+  uint8_t *pkt = s_mailPkt;
   MailChunkHdr ch;
   ch.msgId = s_mtx.msgId;
   ch.idx = s_mtx.idx;
@@ -714,11 +723,11 @@ void process(const uint8_t *data, size_t len, int8_t rssi, uint8_t via, uint32_t
 }
 
 void pollUdp(int sock) {
-  if (sock < 0) return;
+  if (sock < 0 || !s_udpBuf) return;
   for (int i = 0; i < 8; ++i) {
     sockaddr_in from = {};
     socklen_t fl = sizeof(from);
-    int n = lwip_recvfrom(sock, s_udpBuf, sizeof(s_udpBuf), 0, reinterpret_cast<sockaddr *>(&from), &fl);
+    int n = lwip_recvfrom(sock, s_udpBuf, kUdpBufBytes, 0, reinterpret_cast<sockaddr *>(&from), &fl);
     if (n <= 0) return;
     process(s_udpBuf, (size_t)n, 0, 1, from.sin_addr.s_addr);
   }
@@ -824,6 +833,10 @@ namespace ChatService {
 void begin() {
   s_rx = xQueueCreate(24, sizeof(RxItem));
   s_peerMutex = xSemaphoreCreateMutex();
+  s_pend = static_cast<Pending *>(heap_caps_calloc(kMaxPending, sizeof(Pending), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_udpBuf = static_cast<uint8_t *>(heap_caps_malloc(kUdpBufBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_mailPkt = static_cast<uint8_t *>(
+      heap_caps_malloc(sizeof(Hdr) + sizeof(MailChunkHdr) + kMailChunkUdp, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   esp_wifi_get_mac(WIFI_IF_STA, s_mac);
   // the hub hands over packets that start with kMagic (little-endian: 0x53 0x4F)
   if (!EspNowHub::begin() || !EspNowHub::addHandler(0x53, 0x4F, &onRecv, nullptr)) {

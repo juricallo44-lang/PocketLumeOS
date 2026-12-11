@@ -17,6 +17,8 @@ Import("env")
 
 CONF = os.path.join(env.subst("$PROJECT_LIBDEPS_DIR"), env.subst("$PIOENV"),
                     "lvgl", "src", "extra", "libs", "sjpg", "tjpgdcnf.h")
+SJPG = os.path.join(env.subst("$PROJECT_LIBDEPS_DIR"), env.subst("$PIOENV"),
+                    "lvgl", "src", "extra", "libs", "sjpg", "lv_sjpg.c")
 
 if not os.path.isfile(CONF):
     print("tjpgd_config: %s not found; is lvgl in lib_deps?" % CONF)
@@ -32,3 +34,14 @@ if n:
 elif not re.search(r"#define[ \t]+JD_FASTDECODE[ \t]+1\b", text):
     print("tjpgd_config: no JD_FASTDECODE 0/1 line in %s" % CONF)
     env.Exit(1)
+
+# With JD_FASTDECODE 1, jd_prepare() needs up to ~4.4 KB of work buffer,
+# which overflows LVGL's default 4096-byte TJPGD_WORKBUFF_SIZE (JDR_MEM1).
+if os.path.isfile(SJPG):
+    with open(SJPG, "rb") as f:
+        stext = f.read().decode("utf-8")
+    sfixed, sn = re.subn(r"(#define[ \t]+TJPGD_WORKBUFF_SIZE[ \t]+)4096\b", r"\g<1>6144", stext)
+    if sn:
+        with open(SJPG, "wb") as f:
+            f.write(sfixed.encode("utf-8"))
+        print("tjpgd_config: lv_sjpg.c TJPGD_WORKBUFF_SIZE set to 6144")

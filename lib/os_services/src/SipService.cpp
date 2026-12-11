@@ -2002,6 +2002,15 @@ template <typename T> T *psramNew() {
   void *mem = heap_caps_malloc(sizeof(T), MALLOC_CAP_SPIRAM);
   return mem ? new (mem) T() : nullptr;
 }
+TaskHandle_t s_sipTask = nullptr;
+
+void ensureSipTask() {
+  if (s_sipTask) return;
+  if (xTaskCreatePinnedToCore(SipService::task, "sip", 8 * 1024, nullptr, 4, &s_sipTask, 0) != pdPASS) {
+    s_sipTask = nullptr;
+    Log::printf("sip: failed to start task\n");
+  }
+}
 } // namespace
 
 // ================================================================ public API
@@ -2023,6 +2032,7 @@ void begin() {
   memset(&s_regc, 0, sizeof(s_regc));
   s_regc.retryDelayMs = 30000;
   loadAccount();
+  if (s_acct.enabled) ensureSipTask();
 }
 
 void task(void *) {
@@ -2083,7 +2093,8 @@ void saveAccount(const Account &a, const char *newPassword) {
   Settings::setInt(kNs, "tr", (int32_t)a.transport);
   if (newPassword && newPassword[0]) Settings::setStr(kNs, "pass", newPassword);
   loadAccount();
-  enqueue(Op::Apply);
+  if (a.enabled) ensureSipTask();
+  if (s_sipTask) enqueue(Op::Apply);
 }
 
 RegState regState() {

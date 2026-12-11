@@ -1,5 +1,6 @@
 #include "DiceApp.h"
 
+#include <esp_heap_caps.h>
 #include <new>
 #include <stdio.h>
 #include <string.h>
@@ -173,13 +174,17 @@ private:
     memmove(history_[1], history_[0], (size_t)n * sizeof(history_[0]));
     strlcpy(history_[0], entry, sizeof(history_[0]));
     histCount_ = n + 1;
-    static char text[kHistory * 82];
-    text[0] = 0;
-    for (int i = 0; i < histCount_; ++i) {
-      if (i) strlcat(text, "\n", sizeof(text));
-      strlcat(text, history_[i], sizeof(text));
+    constexpr size_t kTextCap = kHistory * 82;
+    char *text = static_cast<char *>(heap_caps_malloc(kTextCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (text) {
+      text[0] = 0;
+      for (int i = 0; i < histCount_; ++i) {
+        if (i) strlcat(text, "\n", kTextCap);
+        strlcat(text, history_[i], kTextCap);
+      }
+      lv_label_set_text(hist_, text);
+      heap_caps_free(text);
     }
-    lv_label_set_text(hist_, text);
     Settings::setInt("stats", "dice_n", Settings::getInt("stats", "dice_n", 0) + 1);
   }
 };

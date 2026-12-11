@@ -51,16 +51,17 @@ volatile int8_t s_patStep = -1;
 bool s_ampOn = false;
 uint32_t s_lastActiveMs = 0;
 uint8_t s_dacNow = 0;
-int16_t s_frame[kFrameMax * 2];
-int16_t s_in[kFrameMax * 2];
-int16_t s_mono[kChunk];
+int16_t *s_frame = nullptr;
+int16_t *s_in = nullptr;
+int16_t *s_mono = nullptr;
+int16_t *s_zeros = nullptr;
 
 void writeZeros(uint32_t ms) {
-  static int16_t zeros[kChunk * 2];
+  if (!s_zeros) return;
   uint32_t frames = AudioHal::rate() * ms / 1000;
   while (frames) {
     size_t n = frames > (uint32_t)kChunk ? (size_t)kChunk : (size_t)frames;
-    AudioHal::writeFrames(zeros, n, 50);
+    AudioHal::writeFrames(s_zeros, n, 50);
     frames -= (uint32_t)n;
   }
 }
@@ -226,7 +227,8 @@ uint32_t s_wavPlayed = 0; // data bytes consumed
 uint8_t *s_ring = nullptr;
 constexpr uint32_t kRing = 32 * 1024;
 uint32_t s_ringR = 0, s_ringW = 0, s_ringFill = 0;
-uint8_t s_tmp[2048];
+constexpr size_t kTmpBytes = 2048;
+uint8_t *s_tmp = nullptr;
 
 void wavClose() {
   if (s_wav) {
@@ -237,9 +239,9 @@ void wavClose() {
 }
 
 void ringRefill() {
-  if (!s_wav || !s_ring) return;
-  while (s_ringFill < kRing - sizeof(s_tmp) && s_wavRead < s_wi.dataBytes) {
-    size_t want = sizeof(s_tmp);
+  if (!s_wav || !s_ring || !s_tmp) return;
+  while (s_ringFill < kRing - kTmpBytes && s_wavRead < s_wi.dataBytes) {
+    size_t want = kTmpBytes;
     if (want > s_wi.dataBytes - s_wavRead) want = s_wi.dataBytes - s_wavRead;
     size_t got;
     {
@@ -1024,7 +1026,7 @@ void stopRecordInternal(bool notify) {
 
 // ---------------------------------------------------------------- intercom
 constexpr int kJitter = 8;
-uint8_t s_jb[kJitter][160];
+uint8_t (*s_jb)[160] = nullptr;
 int s_jbR = 0, s_jbW = 0, s_jbCount = 0;
 bool s_jbStarted = false;
 bool s_talking = false;
@@ -1048,13 +1050,37 @@ struct SipAudio {
   int16_t *aecIn = nullptr, *aecRef = nullptr, *aecOut = nullptr; // aligned, chunk samples
   int16_t *mic = nullptr, *ref = nullptr, *out = nullptr;         // FIFOs, kAecFifo samples
   int micN = 0, refN = 0, outN = 0;
-  int16_t net[160];
-  int16_t wide[kSipFrame];
-  bool pending = false; // a downlink frame was written: run the uplink half
+  int16_t *net = nullptr;    // 160 samples (PSRAM)
+  int16_t *wide = nullptr;   // kSipFrame samples (PSRAM)
+  int16_t *spk = nullptr;    // kSipFrame samples (PSRAM)
+  int16_t *clean = nullptr;  // kSipFrame samples (PSRAM)
+  int16_t *refTmp = nullptr; // kSipFrame samples (PSRAM)
+  int16_t *narrow = nullptr; // 160 samples (PSRAM)
+  bool pending = false;      // a downlink frame was written: run the uplink half
 };
 SipAudio s_sip;
 oslogic::Upsampler2x s_up;
 oslogic::Downsampler2x s_down;
+
+bool ensureSipWork() {
+  if (s_sip.net) return true;
+  // Single contiguous PSRAM block for all SIP audio frame buffers (~3.2 KB)
+  constexpr size_t kTotal = 160 + kSipFrame * 4 + 160;
+  auto *p = static_cast<int16_t *>(heap_caps_calloc(kTotal, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!p) return false;
+  s_sip.net = p;
+  p += 160;
+  s_sip.wide = p;
+  p += kSipFrame;
+  s_sip.spk = p;
+  p += kSipFrame;
+  s_sip.clean = p;
+  p += kSipFrame;
+  s_sip.refTmp = p;
+  p += kSipFrame;
+  s_sip.narrow = p;
+  return true;
+}
 
 void sipAecInit() {
   if (s_sip.aecTried) return;
@@ -1112,14 +1138,14 @@ void fifoPop(int16_t *fifo, int &n, int16_t *dst, int count) {
 
 // downlink half: read the mic frame and play the next network frame
 void renderSip(bool &needOut) {
+  if (!ensureSipWork()) return;
   size_t got = AudioHal::readFrames(s_in, kSipFrame);
   s_inLevel = levelOf(s_in, (int)got);
   for (int i = 0; i < kSipFrame; ++i)
     s_sip.wide[i] = i < (int)got ? (int16_t)((s_in[i * 2] + s_in[i * 2 + 1]) / 2) : (int16_t)0;
   SipService::mediaPull(s_sip.net);
-  static int16_t spk[kSipFrame];
-  s_up.process(s_sip.net, 160, spk);
-  for (int i = 0; i < kSipFrame; ++i) s_frame[i * 2] = s_frame[i * 2 + 1] = spk[i];
+  s_up.process(s_sip.net, 160, s_sip.spk);
+  for (int i = 0; i < kSipFrame; ++i) s_frame[i * 2] = s_frame[i * 2 + 1] = s_sip.spk[i];
   needOut = true;
   s_sip.pending = true;
 }
@@ -1128,26 +1154,24 @@ void renderSip(bool &needOut) {
 // speaker plays, so it is the echo reference
 void sipUplink() {
   s_sip.pending = false;
-  static int16_t clean[kSipFrame];
+  if (!s_sip.clean) return;
   if (s_sip.aec) {
-    static int16_t ref[kSipFrame];
-    for (int i = 0; i < kSipFrame; ++i) ref[i] = s_frame[i * 2];
+    for (int i = 0; i < kSipFrame; ++i) s_sip.refTmp[i] = s_frame[i * 2];
     fifoPush(s_sip.mic, s_sip.micN, s_sip.wide, kSipFrame);
-    fifoPush(s_sip.ref, s_sip.refN, ref, kSipFrame);
+    fifoPush(s_sip.ref, s_sip.refN, s_sip.refTmp, kSipFrame);
     while (s_sip.micN >= s_sip.chunk && s_sip.refN >= s_sip.chunk) {
       fifoPop(s_sip.mic, s_sip.micN, s_sip.aecIn, s_sip.chunk);
       fifoPop(s_sip.ref, s_sip.refN, s_sip.aecRef, s_sip.chunk);
       aec_process(s_sip.aec, s_sip.aecIn, s_sip.aecRef, s_sip.aecOut);
       fifoPush(s_sip.out, s_sip.outN, s_sip.aecOut, s_sip.chunk);
     }
-    if (s_sip.outN >= kSipFrame) fifoPop(s_sip.out, s_sip.outN, clean, kSipFrame);
-    else memset(clean, 0, sizeof(clean));
+    if (s_sip.outN >= kSipFrame) fifoPop(s_sip.out, s_sip.outN, s_sip.clean, kSipFrame);
+    else memset(s_sip.clean, 0, kSipFrame * sizeof(int16_t));
   } else {
-    memcpy(clean, s_sip.wide, sizeof(clean));
+    memcpy(s_sip.clean, s_sip.wide, kSipFrame * sizeof(int16_t));
   }
-  static int16_t narrow[160];
-  s_down.process(clean, kSipFrame, narrow);
-  SipService::mediaPush(narrow);
+  s_down.process(s_sip.clean, kSipFrame, s_sip.narrow);
+  SipService::mediaPush(s_sip.narrow);
 }
 
 // ---------------------------------------------------------------- command handling
@@ -1535,6 +1559,12 @@ void begin(uint8_t volume) {
   s_volume = volume;
   s_alarmVolume = Settings::get().alarmvol;
   s_ring = static_cast<uint8_t *>(heap_caps_malloc(kRing, MALLOC_CAP_SPIRAM));
+  s_frame = static_cast<int16_t *>(heap_caps_calloc(kFrameMax * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_in = static_cast<int16_t *>(heap_caps_calloc(kFrameMax * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_mono = static_cast<int16_t *>(heap_caps_calloc(kChunk, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_zeros = static_cast<int16_t *>(heap_caps_calloc(kChunk * 2, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_tmp = static_cast<uint8_t *>(heap_caps_malloc(kTmpBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  s_jb = static_cast<uint8_t (*)[160]>(heap_caps_calloc(kJitter, 160, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   s_eqSet = savedEq();
   eqForRate(44100);
   AudioHal::begin(kToneRate);
@@ -1548,6 +1578,10 @@ void task(void *) {
       handle(c);
       wait = 0;
     }
+    if (!s_frame || !s_in || !s_mono) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
     uint32_t now = millis();
     if (!isActive()) {
       s_outLevel = 0;
@@ -1556,7 +1590,7 @@ void task(void *) {
       continue;
     }
     s_lastActiveMs = now;
-    memset(s_frame, 0, sizeof(s_frame));
+    memset(s_frame, 0, kFrameMax * 2 * sizeof(int16_t));
     int frames = kChunk;
     bool needOut = fxActive();
     switch (s_main) {

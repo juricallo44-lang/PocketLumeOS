@@ -1364,8 +1364,11 @@ void begin() {
   s_asm.attach(s_asmBuf, kMaxFrameBytes);
   loadTrusted();
   s_applied = s_opts;
-  // core 1, below the UI: decoding never holds up the radio side on core 0
-  if (xTaskCreatePinnedToCore(decodeTask, "camdec", 6 * 1024, nullptr, 2, &s_decTask, 1) != pdPASS) s_decTask = nullptr;
+  // core 1, below the UI: pure RAM JPEG decode + QR scan (never touches flash),
+  // so keep its 6 KB stack in PSRAM to preserve internal DRAM for TLS and BLE.
+  if (xTaskCreatePinnedToCoreWithCaps(decodeTask, "camdec", 6 * 1024, nullptr, 2, &s_decTask, 1,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+    s_decTask = nullptr;
   if (!EspNowHub::begin() || !EspNowHub::addHandler(kMagic0, kMagic1, &onEspNowRecv, nullptr)) {
     Log::printf("camera: ESP-NOW unavailable\n");
     return;

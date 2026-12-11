@@ -1,5 +1,6 @@
 #include "RandomApp.h"
 
+#include <esp_heap_caps.h>
 #include <new>
 #include <stdio.h>
 #include <stdlib.h>
@@ -177,8 +178,10 @@ private:
   }
 
   void pick(bool shuffleAll) {
-    static char buf[1001];
-    strlcpy(buf, lv_textarea_get_text(listIn_), sizeof(buf));
+    constexpr size_t kBufCap = 1001;
+    char *buf = static_cast<char *>(heap_caps_malloc(kBufCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!buf) return;
+    strlcpy(buf, lv_textarea_get_text(listIn_), kBufCap);
     const char *items[kMaxItems];
     int n = 0;
     for (char *line = strtok(buf, "\n"); line && n < kMaxItems; line = strtok(nullptr, "\n")) {
@@ -186,11 +189,13 @@ private:
       if (*line) items[n++] = line;
     }
     if (!n) {
+      heap_caps_free(buf);
       Toast::info("Add a few items first");
       return;
     }
     if (!shuffleAll) {
       lv_label_set_text_fmt(listOut_, LV_SYMBOL_RIGHT " %s", items[Kit::randBelow((uint32_t)n)]);
+      heap_caps_free(buf);
       return;
     }
     for (int i = n - 1; i > 0; --i) { // Fisher-Yates
@@ -199,14 +204,19 @@ private:
       items[i] = items[j];
       items[j] = t;
     }
-    static char out[1200];
-    out[0] = 0;
-    for (int i = 0; i < n; ++i) {
-      char line[80];
-      snprintf(line, sizeof(line), "%s%d. %s", i ? "\n" : "", i + 1, items[i]);
-      strlcat(out, line, sizeof(out));
+    constexpr size_t kOutCap = 1200;
+    char *out = static_cast<char *>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (out) {
+      out[0] = 0;
+      for (int i = 0; i < n; ++i) {
+        char line[80];
+        snprintf(line, sizeof(line), "%s%d. %s", i ? "\n" : "", i + 1, items[i]);
+        strlcat(out, line, kOutCap);
+      }
+      lv_label_set_text(listOut_, out);
+      heap_caps_free(out);
     }
-    lv_label_set_text(listOut_, out);
+    heap_caps_free(buf);
   }
 };
 } // namespace

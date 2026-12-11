@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <ctype.h>
+#include <esp_heap_caps.h>
 #include <string.h>
 
 #include "Settings.h"
@@ -11,11 +12,19 @@ namespace BinApps {
 namespace {
 
 constexpr const char *kFile = FS_ROOT "/bin_apps.json";
-Entry s_entries[kMax];
+Entry *s_entries = nullptr;
 int s_count = 0;
 bool s_loaded = false;
 
+bool ensureStorage() {
+  if (!s_entries) {
+    s_entries = static_cast<Entry *>(heap_caps_calloc(kMax, sizeof(Entry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+  return s_entries != nullptr;
+}
+
 void save() {
+  if (!s_entries) return;
   JsonDocument doc(Json::psram());
   JsonArray arr = doc["apps"].to<JsonArray>();
   for (int i = 0; i < s_count; ++i) {
@@ -33,6 +42,7 @@ void save() {
 void load() {
   s_count = 0;
   s_loaded = true;
+  if (!ensureStorage()) return;
   JsonDocument doc(Json::psram());
   if (!Storage::loadJson(kFile, doc)) return;
   JsonArray arr = doc["apps"].as<JsonArray>();
@@ -59,13 +69,13 @@ int count() {
 
 const Entry *at(int idx) {
   if (!s_loaded) load();
-  if (idx < 0 || idx >= s_count) return nullptr;
+  if (!s_entries || idx < 0 || idx >= s_count) return nullptr;
   return &s_entries[idx];
 }
 
 int findByPath(const char *path) {
   if (!s_loaded) load();
-  if (!path || !path[0]) return -1;
+  if (!s_entries || !path || !path[0]) return -1;
   for (int i = 0; i < s_count; ++i)
     if (strcmp(s_entries[i].path, path) == 0) return i;
   return -1;
@@ -73,7 +83,7 @@ int findByPath(const char *path) {
 
 bool upsert(const char *name, const char *path, IconId icon, bool accent) {
   if (!s_loaded) load();
-  if (!name || !name[0] || !path || !path[0]) return false;
+  if (!ensureStorage() || !name || !name[0] || !path || !path[0]) return false;
   int idx = findByPath(path);
   if (idx < 0) {
     if (s_count >= kMax) return false;

@@ -13,6 +13,11 @@
 #include "Storage.h"
 #include "TimeService.h"
 #include "Toast.h"
+#include "os_logic/pjpeg.h"
+
+extern "C" {
+#include "src/extra/libs/sjpg/tjpgd.h"
+}
 
 namespace {
 constexpr int kMaxPics = 60;
@@ -20,6 +25,9 @@ constexpr int kThumb = 96;
 constexpr int kCanvas = 296;
 constexpr int kModes = 8;
 constexpr int kSeeds = 24;
+constexpr size_t kMaxJpegFileBytes = 4u * 1024u * 1024u;
+constexpr size_t kJpegPoolBytes = 6144;
+constexpr size_t kProgressiveMem = 3u * 1024u * 1024u;
 const char *const kDirs[2] = {FS_ROOT "/photos", SD_ROOT "/photos"};
 const char *const kTabNames[2] = {"Gallery", "Generate"};
 const char *const kModeOpts = "Plasma\nMandelbrot\nVoronoi\nFlow field\nColour bars\nGradients\nGrid\nPixel check";
@@ -31,10 +39,167 @@ bool isImage(const char *name) {
   return false;
 }
 
-// Decode `path` with LVGL's decoders and resample (nearest neighbour) into dst.
+void *psAlloc(size_t n) { return heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+void psFree(void *p) { heap_caps_free(p); }
+
+// Resample an RGB888 buffer (sw x sh) into dst (crop square or fit inside maxW x maxH).
+void resampleRgb888(const uint8_t *rgb, int sw, int sh, int maxW, int maxH, bool crop, lv_color_t *dst, int &outW,
+                    int &outH) {
+  float x0 = 0, y0 = 0, stepX, stepY;
+  if (crop) {
+    int side = sw < sh ? sw : sh;
+    x0 = (float)(sw - side) / 2.0f;
+    y0 = (float)(sh - side) / 2.0f;
+    outW = maxW;
+    outH = maxH;
+    stepX = (float)side / (float)maxW;
+    stepY = (float)side / (float)maxH;
+  } else {
+    float s = fmaxf((float)sw / (float)maxW, (float)sh / (float)maxH);
+    if (s < 1.0f) s = 1.0f;
+    outW = (int)((float)sw / s);
+    outH = (int)((float)sh / s);
+    if (outW < 1) outW = 1;
+    if (outH < 1) outH = 1;
+    stepX = stepY = s;
+  }
+  for (int oy = 0; oy < outH; ++oy) {
+    int sy = (int)(y0 + (float)oy * stepY);
+    if (sy >= sh) sy = sh - 1;
+    const uint8_t *row = rgb + (size_t)sy * (size_t)sw * 3u;
+    for (int ox = 0; ox < outW; ++ox) {
+      int sx = (int)(x0 + (float)ox * stepX);
+      if (sx >= sw) sx = sw - 1;
+      const uint8_t *p = row + (size_t)sx * 3u;
+      dst[(size_t)oy * (size_t)outW + (size_t)ox] = lv_color_make(p[0], p[1], p[2]);
+    }
+  }
+}
+
+uint8_t chooseJpegScale(int w, int h, int maxW, int maxH, bool crop) {
+  int needW = maxW, needH = maxH;
+  if (crop) {
+    int side = w < h ? w : h;
+    needW = (int)((int64_t)w * maxW / (side > 0 ? side : 1));
+    needH = (int)((int64_t)h * maxH / (side > 0 ? side : 1));
+  }
+  uint8_t scale = 0;
+  while (scale < 3 && (w >> (scale + 1)) >= needW && (h >> (scale + 1)) >= needH) ++scale;
+  // Also ensure scaled RGB888 buffer stays bounded (~3 MB max) for huge camera photos
+  while (scale < 3 && (size_t)((w + (1 << scale) - 1) >> scale) * (size_t)((h + (1 << scale) - 1) >> scale) * 3u >
+                          3u * 1024u * 1024u) {
+    ++scale;
+  }
+  return scale;
+}
+
+struct PhotoJpegIo {
+  const uint8_t *data;
+  size_t len;
+  size_t pos;
+  uint8_t *rgb;
+  int sw;
+  int sh;
+};
+
+size_t photoJpegIn(JDEC *jd, uint8_t *buf, size_t n) {
+  auto *io = static_cast<PhotoJpegIo *>(jd->device);
+  size_t left = io->len - io->pos;
+  if (n > left) n = left;
+  if (buf) memcpy(buf, io->data + io->pos, n);
+  io->pos += n;
+  return n;
+}
+
+int photoJpegOut(JDEC *jd, void *bitmap, JRECT *r) {
+  auto *io = static_cast<PhotoJpegIo *>(jd->device);
+  const uint8_t *s = static_cast<const uint8_t *>(bitmap);
+  int bw = r->right - r->left + 1;
+  int n = bw;
+  if (r->left + n > io->sw) n = io->sw - r->left;
+  for (int y = r->top; y <= r->bottom && y < io->sh; ++y) {
+    if (n > 0) memcpy(io->rgb + ((size_t)y * (size_t)io->sw + (size_t)r->left) * 3u, s, (size_t)n * 3u);
+    s += (size_t)bw * 3u;
+  }
+  return 1;
+}
+
+// Direct PSRAM JPEG decoder supporting baseline (TJpgDec with 6 KB pool +
+// 1/2..1/8 prescaling) and progressive JPEGs (oslogic::pjpegDecode).
+bool resampleJpegDirect(const char *path, int maxW, int maxH, bool crop, lv_color_t *dst, int &outW, int &outH,
+                        int &srcW, int &srcH) {
+  size_t flen = 0;
+  char *raw = Storage::readAll(path, &flen, kMaxJpegFileBytes);
+  if (!raw || flen < 4) {
+    if (raw) heap_caps_free(raw);
+    return false;
+  }
+  const auto *bytes = reinterpret_cast<const uint8_t *>(raw);
+  if (bytes[0] != 0xFF || bytes[1] != 0xD8) {
+    heap_caps_free(raw);
+    return false;
+  }
+
+  void *pool = psAlloc(kJpegPoolBytes);
+  if (pool) {
+    JDEC jd;
+    PhotoJpegIo io{bytes, flen, 0, nullptr, 0, 0};
+    JRESULT rc = jd_prepare(&jd, photoJpegIn, pool, kJpegPoolBytes, &io);
+    if (rc == JDR_OK && jd.width > 0 && jd.height > 0) {
+      srcW = jd.width;
+      srcH = jd.height;
+      uint8_t scale = chooseJpegScale(jd.width, jd.height, maxW, maxH, crop);
+      io.sw = (jd.width + (1 << scale) - 1) >> scale;
+      io.sh = (jd.height + (1 << scale) - 1) >> scale;
+      io.rgb = static_cast<uint8_t *>(heap_caps_calloc(1, (size_t)io.sw * (size_t)io.sh * 3u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      bool ok = false;
+      if (io.rgb) {
+        rc = jd_decomp(&jd, photoJpegOut, scale);
+        if (rc == JDR_OK) {
+          resampleRgb888(io.rgb, io.sw, io.sh, maxW, maxH, crop, dst, outW, outH);
+          ok = true;
+        }
+        heap_caps_free(io.rgb);
+      }
+      heap_caps_free(pool);
+      heap_caps_free(raw);
+      return ok;
+    }
+    heap_caps_free(pool);
+  }
+
+  // Fallback for progressive JPEGs (and any valid JPEG TJpgDec rejects with JDR_FMT3)
+  oslogic::PjpegInfo info{};
+  if (oslogic::pjpegInfo(bytes, flen, info) && info.width > 0 && info.height > 0) {
+    srcW = info.width;
+    srcH = info.height;
+    oslogic::PjpegOptions opt{};
+    opt.scale = chooseJpegScale(info.width, info.height, maxW, maxH, crop);
+    opt.maxMemory = kProgressiveMem;
+    opt.alloc = psAlloc;
+    opt.release = psFree;
+    oslogic::PjpegResult r = oslogic::pjpegDecode(bytes, flen, opt);
+    heap_caps_free(raw);
+    if (r.status == oslogic::PjpegStatus::Ok && r.rgb) {
+      resampleRgb888(r.rgb, r.width, r.height, maxW, maxH, crop, dst, outW, outH);
+      heap_caps_free(r.rgb);
+      return true;
+    }
+    if (r.rgb) heap_caps_free(r.rgb);
+    return false;
+  }
+
+  heap_caps_free(raw);
+  return false;
+}
+
+// Decode `path` with direct JPEG/progressive-JPEG or LVGL's decoders and resample into dst.
 // crop: centre square scaled to maxW x maxH. Otherwise fit inside, never upscaled.
 bool resample(const char *path, int maxW, int maxH, bool crop, lv_color_t *dst, int &outW, int &outH, int &srcW,
               int &srcH) {
+  if (Storage::hasExt(path, "jpg") || Storage::hasExt(path, "jpeg")) {
+    if (resampleJpegDirect(path, maxW, maxH, crop, dst, outW, outH, srcW, srcH)) return true;
+  }
   char src[176];
   snprintf(src, sizeof(src), "S:%s", path);
   lv_img_decoder_dsc_t d;
