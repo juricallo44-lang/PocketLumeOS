@@ -1,8 +1,12 @@
 #include "Display.h"
 
+#include "board_pins.h"
+
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
 #include <Arduino_ST77922.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <string.h>
@@ -10,8 +14,8 @@
 #include <mbedtls/base64.h>
 #endif
 
+#include "I2CBus.h"
 #include "TouchDriver.h"
-#include "board_pins.h"
 #include "lv_mem_psram.h"
 
 extern "C" {
@@ -25,7 +29,13 @@ void *lv_psram_realloc(void *p, size_t size) {
 namespace {
 constexpr int kBufLines = 120;
 Arduino_DataBus *s_bus = nullptr;
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
 Arduino_ST77922 *s_gfx = nullptr;
+#else
+Arduino_TFT *s_gfx = nullptr;
+bool s_invert = (LCD_INVERT != 0);
+bool s_bgr = (LCD_BGR != 0);
+#endif
 bool s_swap = true;
 uint8_t s_variant = 0;
 
@@ -193,12 +203,14 @@ void flushCb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *color_p) {
   lv_disp_flush_ready(drv);
 }
 
-// ST77922: every flushed area must start at x = 4N and end at x = 4N+3.
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922 || BOARD_LCD_DRIVER == LCD_DRV_AXS15231B
+// QSPI panels (ST77922 / AXS15231B): align x to 4-pixel boundaries.
 void rounderCb(lv_disp_drv_t *, lv_area_t *area) {
   area->x1 &= ~3;
   area->x2 |= 3;
   if (area->x2 > LCD_WIDTH - 1) area->x2 = LCD_WIDTH - 1;
 }
+#endif
 
 void readCb(lv_indev_drv_t *, lv_indev_data_t *data) {
 #ifdef DEVTOOLS
@@ -244,16 +256,73 @@ namespace Display {
 bool begin(const Config &cfg) {
   s_swap = cfg.byteSwap;
   s_variant = cfg.initVariant < LCD_INIT_VARIANT_COUNT ? cfg.initVariant : 0;
+#if BOARD_HAS_TCA9554
+  // Waveshare ESP32-S3-Touch-LCD-3.5: TCA9554 I2C expander controls LCD_RST & LCD_CS
+  if (I2CBus::probe(TCA9554_ADDR)) {
+    uint8_t dirMask = (uint8_t)~((1u << TCA9554_LCD_RST_BIT) | (1u << TCA9554_LCD_CS_BIT));
+    I2CBus::writeReg8(TCA9554_ADDR, 0x03, dirMask); // configure RST & CS pins as outputs
+    // Pulse LCD_RST low -> high, hold LCD_CS low (active)
+    I2CBus::writeReg8(TCA9554_ADDR, 0x01, 0x00);
+    delay(20);
+    I2CBus::writeReg8(TCA9554_ADDR, 0x01, (uint8_t)(1u << TCA9554_LCD_RST_BIT));
+    delay(120);
+  }
+#endif
+
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
   s_bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_D0, LCD_D1, LCD_D2, LCD_D3);
   s_gfx = new Arduino_ST77922(s_bus, s_variant, cfg.invert, cfg.bgr, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET,
                               LCD_ROW_OFFSET);
   if (!s_gfx->begin(LCD_QSPI_HZ)) {
-    log_e("display: panel begin failed");
+    log_e("display: ST77922 begin failed");
     return false;
   }
   s_gfx->setRotation(0);
   log_i("display: ST77922 %dx%d QSPI %d Hz, init '%s', invert=%d bgr=%d swap=%d", LCD_WIDTH, LCD_HEIGHT,
         LCD_QSPI_HZ, Arduino_ST77922::variantName(s_variant), cfg.invert, cfg.bgr, cfg.byteSwap);
+#elif BOARD_LCD_DRIVER == LCD_DRV_AXS15231B
+  s_invert = cfg.invert;
+  s_bgr = cfg.bgr;
+  s_bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_D0, LCD_D1, LCD_D2, LCD_D3);
+  const uint8_t *ops = (s_variant == 1) ? axs15231b_320480_type2_init_operations
+                                        : axs15231b_320480_type1_init_operations;
+  size_t opsLen = (s_variant == 1) ? sizeof(axs15231b_320480_type2_init_operations)
+                                   : sizeof(axs15231b_320480_type1_init_operations);
+  s_gfx = new Arduino_AXS15231B(s_bus, LCD_RST, 0, cfg.invert, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET, LCD_ROW_OFFSET,
+                                0, 0, ops, opsLen);
+  if (!s_gfx->begin(LCD_QSPI_HZ)) {
+    log_e("display: AXS15231B begin failed");
+    return false;
+  }
+  s_gfx->setRotation(0);
+  s_gfx->invertDisplay(cfg.invert);
+  log_i("display: AXS15231B %dx%d QSPI %d Hz (variant %u)", LCD_WIDTH, LCD_HEIGHT, LCD_QSPI_HZ, s_variant);
+#elif BOARD_LCD_DRIVER == LCD_DRV_ST7796
+  s_invert = cfg.invert;
+  s_bgr = cfg.bgr;
+  s_bus = new Arduino_ESP32SPI(LCD_DC, LCD_CS, LCD_SCLK, LCD_MOSI, LCD_MISO);
+  s_gfx = new Arduino_ST7796(s_bus, LCD_RST, 0, cfg.invert, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET, LCD_ROW_OFFSET);
+  if (!s_gfx->begin(LCD_SPI_HZ)) {
+    log_e("display: ST7796 begin failed");
+    return false;
+  }
+  s_gfx->setRotation(0);
+  s_gfx->invertDisplay(cfg.invert);
+  log_i("display: ST7796 %dx%d SPI %d Hz", LCD_WIDTH, LCD_HEIGHT, LCD_SPI_HZ);
+#elif BOARD_LCD_DRIVER == LCD_DRV_ILI9488
+  s_invert = cfg.invert;
+  s_bgr = cfg.bgr;
+  s_bus = new Arduino_ESP32SPI(LCD_DC, LCD_CS, LCD_SCLK, LCD_MOSI, LCD_MISO);
+  s_gfx = new Arduino_ILI9488_18bit(s_bus, LCD_RST, 0, cfg.invert, LCD_WIDTH, LCD_HEIGHT, LCD_COL_OFFSET,
+                                    LCD_ROW_OFFSET);
+  if (!s_gfx->begin(LCD_SPI_HZ)) {
+    log_e("display: ILI9488 begin failed");
+    return false;
+  }
+  s_gfx->setRotation(0);
+  s_gfx->invertDisplay(cfg.invert);
+  log_i("display: ILI9488 %dx%d SPI %d Hz", LCD_WIDTH, LCD_HEIGHT, LCD_SPI_HZ);
+#endif
   return true;
 }
 
@@ -296,7 +365,9 @@ bool lvglBegin() {
   s_dispDrv.hor_res = LCD_WIDTH;
   s_dispDrv.ver_res = LCD_HEIGHT;
   s_dispDrv.flush_cb = flushCb;
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922 || BOARD_LCD_DRIVER == LCD_DRV_AXS15231B
   s_dispDrv.rounder_cb = rounderCb;
+#endif
   s_dispDrv.draw_buf = &s_drawBuf;
   s_dispDrv.full_refresh = 0;
   lv_disp_drv_register(&s_dispDrv);
@@ -359,17 +430,47 @@ void tick(uint32_t now) {
 bool firstFrameFlushed() { return s_firstFrame; }
 
 void setInvert(bool on) {
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
   if (s_gfx) s_gfx->setInversionOn(on);
+#else
+  s_invert = on;
+  if (s_gfx) s_gfx->invertDisplay(on);
+#endif
 }
-bool invert() { return s_gfx ? s_gfx->inversionOn() : (LCD_INVERT != 0); }
+bool invert() {
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
+  return s_gfx ? s_gfx->inversionOn() : (LCD_INVERT != 0);
+#else
+  return s_invert;
+#endif
+}
 void setBGR(bool on) {
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
   if (s_gfx) s_gfx->setBGR(on);
+#else
+  s_bgr = on;
+#endif
 }
-bool bgr() { return s_gfx ? s_gfx->bgr() : LCD_BGR; }
+bool bgr() {
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
+  return s_gfx ? s_gfx->bgr() : LCD_BGR;
+#else
+  return s_bgr;
+#endif
+}
 void setByteSwap(bool on) { s_swap = on; }
 bool byteSwap() { return s_swap; }
 uint8_t initVariant() { return s_variant; }
-const char *initVariantName(uint8_t v) { return Arduino_ST77922::variantName(v); }
+const char *initVariantName(uint8_t v) {
+#if BOARD_LCD_DRIVER == LCD_DRV_ST77922
+  return Arduino_ST77922::variantName(v);
+#elif BOARD_LCD_DRIVER == LCD_DRV_AXS15231B
+  return v == 1 ? "AXS15231B type 2" : "AXS15231B type 1";
+#else
+  (void)v;
+  return BOARD_NAME " default";
+#endif
+}
 
 uint32_t fps() { return s_fps; }
 uint32_t lastFlushUs() { return s_lastFlushUs; }

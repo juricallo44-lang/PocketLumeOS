@@ -12,8 +12,11 @@ bool writeReg(uint8_t addr, uint8_t reg, const uint8_t *data, size_t len);
 bool writeReg8(uint8_t addr, uint8_t reg, uint8_t value);
 bool readRegs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len);
 bool readReg8(uint8_t addr, uint8_t reg, uint8_t &value);
-// 16-bit register address, sent big-endian (Sitronix ST7123 touch)
+// 16-bit register address, sent big-endian (Sitronix ST7123 / Goodix GT911 touch)
 bool readRegs16(uint8_t addr, uint16_t reg, uint8_t *buf, size_t len);
+bool writeReg16(uint8_t addr, uint16_t reg, uint8_t value);
+// Raw write then read transaction (AXS15231B touch controller)
+bool writeRead(uint8_t addr, const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxLen);
 // scan 0x08..0x77, fills up to max addresses, returns count found
 int scan(uint8_t *found, int max);
 uint32_t timeoutCount();

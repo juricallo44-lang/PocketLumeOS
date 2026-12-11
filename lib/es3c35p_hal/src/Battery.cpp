@@ -22,6 +22,9 @@ bool s_lastHost = false; // daemon task only
 
 // Terminal voltage in mV: trimmed mean of kReads calibrated reads, x2 for the divider
 uint16_t measure() {
+#if BAT_ADC < 0
+  return 4200; // USB-powered / PMIC-managed board without direct ADC divider
+#else
   uint16_t v[kReads];
   for (int i = 0; i < kReads; ++i) {
     uint16_t x = (uint16_t)analogReadMilliVolts(BAT_ADC);
@@ -36,6 +39,7 @@ uint16_t measure() {
   const int from = (kReads - kKeep) / 2;
   for (int i = from; i < from + kKeep; ++i) sum += v[i];
   return (uint16_t)(sum * 2u / kKeep);
+#endif
 }
 
 void publish() {
@@ -48,11 +52,13 @@ void publish() {
 namespace Battery {
 
 void begin() {
+#if BAT_ADC >= 0
   analogReadResolution(12);
   // the first read attaches the pin as an ADC channel; attenuation can only
   // be set on an attached channel (arduino-esp32 3.x)
   (void)analogReadMilliVolts(BAT_ADC);
   analogSetPinAttenuation(BAT_ADC, ADC_11db);
+#endif
   sample();
 }
 

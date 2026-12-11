@@ -24,6 +24,7 @@
 #include "TimeService.h"
 #include "Toast.h"
 #include "TouchCalScreen.h"
+#include "board_pins.h"
 #include "Keyboard.h"
 #include "os_logic/misc.h"
 #include "os_logic/timeutil.h"
@@ -261,7 +262,7 @@ private:
     lv_obj_t *nm = Ui::label(tc, s.nick, Theme::title());
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_set_width(nm, lv_pct(100));
-    Ui::label(tc, "PocketlumeOS on ES3C35P", Theme::small());
+    Ui::label(tc, "PocketlumeOS on " BOARD_NAME, Theme::small());
 
     char wifiSub[48];
     if (!s.wifiOn)

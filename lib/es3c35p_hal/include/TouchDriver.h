@@ -16,7 +16,7 @@ struct TouchPoint {
 
 namespace TouchDriver {
 constexpr int kMaxPoints = 2;
-constexpr int kMapCount = 3;
+constexpr int kMapCount = 5;
 
 void resetPulse();                 // setup()-time: RST high 10 ms, low 100 ms, high, wait 200 ms
 bool begin(uint8_t preferredMap);  // probes 0x55 then 0x38, applies the map

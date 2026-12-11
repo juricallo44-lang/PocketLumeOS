@@ -1633,6 +1633,14 @@ void task(void *) {
     if (needOut) {
       renderFx(s_frame, frames);
       ensureOutput(targetDac());
+      if (!Es8311::present()) {
+        // Software PCM volume scaling for direct I2S DAC boards (MAX98357A / NS4168)
+        int32_t pct = targetDac();
+        int32_t gain = (pct * pct * 32768) / 10000;
+        for (int i = 0; i < frames * 2; ++i) {
+          s_frame[i] = (int16_t)(((int32_t)s_frame[i] * gain) >> 15);
+        }
+      }
       s_outLevel = levelOf(s_frame, frames);
       AudioHal::writeFrames(s_frame, (size_t)frames, 100);
     } else if (s_ampOn) {

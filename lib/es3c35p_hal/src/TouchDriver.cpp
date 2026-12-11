@@ -9,8 +9,10 @@
 #include "board_pins.h"
 
 namespace {
-enum MapKind : uint8_t { kSt7123 = 0, kFocalTech = 1, kSitronix = 2 };
-const char *const kMapNames[TouchDriver::kMapCount] = {"Sitronix ST7123", "FocalTech FT5x/FT6x", "Sitronix ST16xx"};
+enum MapKind : uint8_t { kSt7123 = 0, kFocalTech = 1, kSitronix = 2, kGt911 = 3, kAxs15231b = 4 };
+const char *const kMapNames[TouchDriver::kMapCount] = {
+    "Sitronix ST7123", "FocalTech FT5x/FT6x", "Sitronix ST16xx", "Goodix GT911", "AXS15231B"};
+bool s_xptMode = false;
 
 // ST7123: 16-bit register addresses. 0x0010 = touch info, 0x0014 = point
 // records of 7 bytes (byte 0 bit 7 = valid, x/y are 14-bit big-endian).
@@ -153,6 +155,105 @@ int readSitronix(TouchPoint *pts) {
   return n;
 }
 
+int readGt911(TouchPoint *pts) {
+  uint8_t st = 0;
+  if (!I2CBus::readRegs16(s_addr, 0x814E, &st, 1)) return -2;
+  if (!(st & 0x80)) return s_lastCount; // buffer not updated yet: keep last state
+  int count = st & 0x0F;
+  if (count > 5) {
+    I2CBus::writeReg16(s_addr, 0x814E, 0);
+    return -1;
+  }
+  int n = 0;
+  if (count > 0) {
+    int toRead = count < TouchDriver::kMaxPoints ? count : TouchDriver::kMaxPoints;
+    uint8_t b[8 * TouchDriver::kMaxPoints];
+    if (!I2CBus::readRegs16(s_addr, 0x814F, b, (size_t)toRead * 8)) {
+      I2CBus::writeReg16(s_addr, 0x814E, 0);
+      return -2;
+    }
+    for (int i = 0; i < toRead; ++i) {
+      const uint8_t *p = &b[i * 8];
+      int x = p[1] | (p[2] << 8);
+      int y = p[3] | (p[4] << 8);
+      if (!inRange(x, y)) {
+        I2CBus::writeReg16(s_addr, 0x814E, 0);
+        return -1;
+      }
+      pts[n].x = (int16_t)x;
+      pts[n].y = (int16_t)y;
+      pts[n].id = p[0];
+      ++n;
+    }
+  }
+  I2CBus::writeReg16(s_addr, 0x814E, 0);
+  return n;
+}
+
+int readAxs15231b(TouchPoint *pts) {
+  static const uint8_t kCmd[8] = {0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00, 0x00, 0x08};
+  uint8_t b[8] = {};
+  if (!I2CBus::writeRead(s_addr, kCmd, sizeof(kCmd), b, sizeof(b))) return -2;
+  if (b[0] != 0x00) return 0; // gesture byte != 0 or idle
+  int count = b[1];
+  if (count == 0) return 0;
+  if (count > 5) return -1;
+  int x = ((b[2] & 0x0F) << 8) | b[3];
+  int y = ((b[4] & 0x0F) << 8) | b[5];
+  if (!inRange(x, y)) return -1;
+  pts[0].x = (int16_t)x;
+  pts[0].y = (int16_t)y;
+  pts[0].id = 0;
+  return 1;
+}
+
+#if TOUCH_XPT2046_CS >= 0
+uint16_t xptTransfer(uint8_t cmd) {
+  digitalWrite(TOUCH_XPT2046_CS, LOW);
+  for (int i = 7; i >= 0; --i) {
+    digitalWrite(TOUCH_XPT2046_MOSI, (cmd >> i) & 1);
+    digitalWrite(TOUCH_XPT2046_CLK, HIGH);
+    delayMicroseconds(1);
+    digitalWrite(TOUCH_XPT2046_CLK, LOW);
+    delayMicroseconds(1);
+  }
+  uint16_t val = 0;
+  for (int i = 0; i < 12; ++i) {
+    digitalWrite(TOUCH_XPT2046_CLK, HIGH);
+    delayMicroseconds(1);
+    val = (uint16_t)((val << 1) | (digitalRead(TOUCH_XPT2046_MISO) ? 1 : 0));
+    digitalWrite(TOUCH_XPT2046_CLK, LOW);
+    delayMicroseconds(1);
+  }
+  digitalWrite(TOUCH_XPT2046_CS, HIGH);
+  return val;
+}
+
+int readXpt2046(TouchPoint *pts) {
+  if (TOUCH_INT >= 0 && digitalRead(TOUCH_INT) != LOW) return 0;
+  uint16_t z1 = xptTransfer(0xB1);
+  if (z1 < 120) return 0;
+  uint32_t sx = 0, sy = 0;
+  for (int i = 0; i < 4; ++i) {
+    sx += xptTransfer(0xD1);
+    sy += xptTransfer(0x91);
+  }
+  int rx = (int)(sx / 4);
+  int ry = (int)(sy / 4);
+  // Typical 12-bit XPT2046 span 200..3900; fine-tunable via Settings > Touch calibration
+  int x = (rx - 200) * LCD_WIDTH / 3700;
+  int y = (ry - 200) * LCD_HEIGHT / 3700;
+  if (x < 0) x = 0;
+  if (x >= LCD_WIDTH) x = LCD_WIDTH - 1;
+  if (y < 0) y = 0;
+  if (y >= LCD_HEIGHT) y = LCD_HEIGHT - 1;
+  pts[0].x = (int16_t)x;
+  pts[0].y = (int16_t)y;
+  pts[0].id = 0;
+  return 1;
+}
+#endif
+
 void dumpAndSwitch() {
   uint8_t raw[16] = {0};
   if (s_map == kSt7123) I2CBus::readRegs16(s_addr, kSt7123Info, raw, sizeof(raw));
@@ -179,7 +280,10 @@ void dumpAndSwitch() {
 namespace TouchDriver {
 
 void resetPulse() {
+#if TOUCH_INT >= 0
   pinMode(TOUCH_INT, INPUT_PULLUP);
+#endif
+#if TOUCH_RST >= 0
   pinMode(TOUCH_RST, OUTPUT);
   digitalWrite(TOUCH_RST, HIGH);
   delay(10);
@@ -187,19 +291,34 @@ void resetPulse() {
   delay(100);
   digitalWrite(TOUCH_RST, HIGH);
   delay(200);
+#endif
 }
 
 bool begin(uint8_t preferredMap) {
   s_map = preferredMap < kMapCount ? preferredMap : 0;
   s_preferred = s_map;
-  if (I2CBus::probe(TOUCH_ADDR_PRIMARY)) {
+  s_xptMode = false;
+  if (TOUCH_ADDR_PRIMARY > 0 && I2CBus::probe(TOUCH_ADDR_PRIMARY)) {
     s_addr = TOUCH_ADDR_PRIMARY;
-  } else if (I2CBus::probe(TOUCH_ADDR_FALLBACK)) {
+  } else if (TOUCH_ADDR_FALLBACK > 0 && I2CBus::probe(TOUCH_ADDR_FALLBACK)) {
     s_addr = TOUCH_ADDR_FALLBACK;
   } else {
+#if TOUCH_XPT2046_CS >= 0
+    pinMode(TOUCH_XPT2046_CS, OUTPUT);
+    digitalWrite(TOUCH_XPT2046_CS, HIGH);
+    pinMode(TOUCH_XPT2046_CLK, OUTPUT);
+    pinMode(TOUCH_XPT2046_MOSI, OUTPUT);
+    pinMode(TOUCH_XPT2046_MISO, INPUT);
+    s_xptMode = true;
+    s_present = true;
+    s_validated = true;
+    log_i("touch: XPT2046 resistive SPI enabled on CS=%d", TOUCH_XPT2046_CS);
+    return true;
+#else
     s_present = false;
     log_e("touch: no controller at 0x%02X or 0x%02X", TOUCH_ADDR_PRIMARY, TOUCH_ADDR_FALLBACK);
     return false;
+#endif
   }
   s_present = true;
   applyMapSetup();
@@ -238,10 +357,29 @@ bool getCalibration(float *m6) {
 
 void setCalibrationEnabled(bool on) { s_calOn = on; }
 
-bool intAsserted() { return digitalRead(TOUCH_INT) == LOW; }
+bool intAsserted() {
+#if TOUCH_INT >= 0
+  return digitalRead(TOUCH_INT) == LOW;
+#else
+  return true; // polling mode when no INT pin is wired
+#endif
+}
 
 int read(TouchPoint *pts) {
   if (!s_present) return 0;
+#if TOUCH_XPT2046_CS >= 0
+  if (s_xptMode) {
+    TouchPoint raw[kMaxPoints];
+    int n = readXpt2046(raw);
+    for (int i = 0; i < n; ++i) {
+      transform(raw[i]);
+      pts[i] = raw[i];
+      s_last[i] = raw[i];
+    }
+    s_lastCount = n;
+    return n;
+  }
+#endif
   bool asserted = intAsserted();
   if (asserted) s_intEverLow = true;
   uint32_t now = millis();
@@ -249,7 +387,15 @@ int read(TouchPoint *pts) {
   s_lastBusMs = now;
   ++s_reads;
   TouchPoint raw[kMaxPoints];
-  int n = (s_map == kSt7123) ? readSt7123(raw) : (s_map == kFocalTech) ? readFocal(raw) : readSitronix(raw);
+  int n = 0;
+  switch (s_map) {
+    case kSt7123: n = readSt7123(raw); break;
+    case kFocalTech: n = readFocal(raw); break;
+    case kSitronix: n = readSitronix(raw); break;
+    case kGt911: n = readGt911(raw); break;
+    case kAxs15231b: n = readAxs15231b(raw); break;
+    default: n = readFocal(raw); break;
+  }
 #ifdef TOUCH_DEBUG
   if (now - g_dbgLog >= 1000 || n > 0) {
     g_dbgLog = now;
@@ -261,8 +407,8 @@ int read(TouchPoint *pts) {
   }
 #endif
   if (n == -2) return s_lastCount; // bus busy/timeout: keep previous state for this poll
-  // The ST7123's INT is not a level "finger down" signal, so only bad frames count against it.
-  bool emptyWhileAsserted = s_map != kSt7123 && asserted && n == 0 && !s_validated;
+  // Only level-mode 8-bit maps count empty reads while INT is low as invalid.
+  bool emptyWhileAsserted = (TOUCH_INT >= 0) && (s_map == kFocalTech || s_map == kSitronix) && asserted && n == 0 && !s_validated;
   bool invalid = (n < 0) || emptyWhileAsserted;
   if (invalid) {
     ++s_invalid;
@@ -302,11 +448,20 @@ bool consumeMapChanged(uint8_t &newMap) {
 
 int chipIdString(char *out, int cap) {
   if (!s_present) return snprintf(out, cap, "not detected");
+  if (s_xptMode) return snprintf(out, cap, "XPT2046 resistive SPI");
   if (s_map == kSt7123) {
     uint8_t st = 0, maxp = 0;
     I2CBus::readRegs16(s_addr, 0x0001, &st, 1);
     I2CBus::readRegs16(s_addr, 0x0009, &maxp, 1);
     return snprintf(out, cap, "status=%02X max points=%u", st, maxp);
+  }
+  if (s_map == kGt911) {
+    uint8_t id[4] = {};
+    I2CBus::readRegs16(s_addr, 0x8140, id, 4);
+    return snprintf(out, cap, "GT%.4s", reinterpret_cast<const char *>(id));
+  }
+  if (s_map == kAxs15231b) {
+    return snprintf(out, cap, "AXS15231B I2C 0x%02X", s_addr);
   }
   if (s_map == kFocalTech) {
     uint8_t a3 = 0, a8 = 0, a6 = 0;

@@ -177,7 +177,7 @@ private:
     lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     Ui::label(hero, "PocketlumeOS", Theme::big());
-    lv_obj_t *sub = Ui::labelWrap(hero, "Version " PL_VERSION " - 49 apps for the ES3C35P (ESP32-S3, 320 x 480)",
+    lv_obj_t *sub = Ui::labelWrap(hero, "Version " PL_VERSION " - 49 apps for " BOARD_NAME " (ESP32-S3, 320 x 480)",
                                   Theme::small());
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *c = section("Live telemetry (1 s)");
@@ -307,14 +307,20 @@ private:
     dumpLbl_ = Ui::labelWrap(c, "", Theme::small());
     lv_obj_set_style_text_font(dumpLbl_, Theme::font12(), 0);
 
-    c = section("Audio (ES8311)");
+    c = section(BOARD_HAS_ES8311 ? "Audio (ES8311)" : "Audio (I2S DAC)");
     uint8_t id1 = 0, id2 = 0;
     char line[96];
+#if BOARD_HAS_ES8311
     if (Es8311::chipId(id1, id2))
       snprintf(line, sizeof(line), "Chip ID 0x%02X 0x%02X (expected 0x83 0x11)%s", id1, id2,
                id1 == 0x83 && id2 == 0x11 ? " - OK" : " - unexpected");
     else
-      snprintf(line, sizeof(line), "Codec not answering at 0x18 - audio disabled");
+      snprintf(line, sizeof(line), "Codec not answering at 0x18 - software volume fallback");
+#else
+    (void)id1;
+    (void)id2;
+    snprintf(line, sizeof(line), "Direct I2S DAC (BCLK=%d LRCK=%d DOUT=%d)", I2S_BCLK, I2S_LRCK, I2S_DOUT);
+#endif
     Ui::labelWrap(c, line, Theme::small());
     r = Ui::row(c, 6);
     lv_obj_set_width(r, lv_pct(100));

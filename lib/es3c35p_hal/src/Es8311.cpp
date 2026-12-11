@@ -29,12 +29,21 @@ uint8_t rd(uint8_t reg) {
 namespace Es8311 {
 
 bool chipId(uint8_t &id1, uint8_t &id2) {
+#if !BOARD_HAS_ES8311 || ES8311_ADDR < 0
+  id1 = id2 = 0;
+  return false;
+#else
   bool ok = I2CBus::readReg8(ES8311_ADDR, 0xFD, id1);
   ok = I2CBus::readReg8(ES8311_ADDR, 0xFE, id2) && ok;
   return ok;
+#endif
 }
 
 bool begin() {
+#if !BOARD_HAS_ES8311 || ES8311_ADDR < 0
+  s_present = false;
+  return false;
+#else
   uint8_t a = 0, b = 0;
   if (!chipId(a, b)) {
     log_e("es8311: no response at 0x%02X", ES8311_ADDR);
@@ -89,11 +98,13 @@ bool begin() {
   ok &= setMicGain(5);
   if (!ok) log_e("es8311: init had I2C errors");
   return ok;
+#endif
 }
 
 bool present() { return s_present; }
 
 bool setVolume(uint8_t pct) {
+  if (!s_present) return false;
   if (pct > 100) pct = 100;
   // 0 -> 0x00 (-95.5 dB, silent); 1..100 -> 0x60 (-47.5 dB) .. 0xBF (0 dB),
   // linear in dB (0.5 dB per step) which tracks perceived loudness.
@@ -102,17 +113,20 @@ bool setVolume(uint8_t pct) {
 }
 
 bool setMute(bool mute) {
+  if (!s_present) return false;
   uint8_t r = (uint8_t)(rd(0x31) & 0x9F);
   if (mute) r |= 0x60;
   return wr(0x31, r);
 }
 
 bool setMicGain(uint8_t step) {
+  if (!s_present) return false;
   if (step > 7) step = 7;
   return wr(0x16, step);
 }
 
 bool powerDown() {
+  if (!s_present) return false;
   bool ok = setMute(true);
   ok &= wr(0x32, 0x00);
   ok &= wr(0x17, 0x00);

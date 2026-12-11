@@ -15,8 +15,10 @@ bool s_running = false;
 namespace AudioHal {
 
 void ampMuteEarly() {
+#if AMP_EN >= 0
   pinMode(AMP_EN, OUTPUT);
   digitalWrite(AMP_EN, AMP_OFF_LEVEL);
+#endif
   s_amp = false;
 }
 
@@ -52,7 +54,9 @@ size_t readFrames(int16_t *stereo, size_t frames) {
 }
 
 void ampEnable(bool on) {
+#if AMP_EN >= 0
   digitalWrite(AMP_EN, on ? AMP_ON_LEVEL : AMP_OFF_LEVEL);
+#endif
   s_amp = on;
 }
 

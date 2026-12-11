@@ -602,8 +602,10 @@ void powerOffDeepSleep() {
   Log::printf("power: entering true deep sleep (press BOOT to wake)\n");
   Keyboard::hide();
   AudioService::stop();
+#if AMP_EN >= 0
   pinMode(AMP_EN, OUTPUT);
   digitalWrite(AMP_EN, AMP_OFF_LEVEL);
+#endif
   LedHal::set(0, 0, 0);
   Display::setBacklight(0);
   ledcDetach(LCD_BL);
