@@ -37,8 +37,9 @@ struct Track {
   uint16_t trackNo;
   uint16_t year;
   uint8_t channels;
-  uint8_t bits;       // WAV sample size, 0 for MP3
+  uint8_t bits;       // WAV/FLAC sample size, 0 for MP3
   bool mp3;
+  bool flac;
   bool vbr;
   bool valid;         // playable
   bool fav;

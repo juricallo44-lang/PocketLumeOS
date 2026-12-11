@@ -17,10 +17,10 @@ void playDtmf(char key, uint16_t ms = 150);
 void playSequence(SoundId id);
 void loopSequence(SoundId id);    // repeats until stop() (alarm)
 void playWav(const char *path, uint32_t startByte = 0);
-// Music file by extension: .mp3 (MPEG-1/2/2.5 layer III, libhelix) or .wav.
-// The music equalizer applies to both.
+// Music file by extension: .mp3 (MPEG-1/2/2.5 layer III, libhelix), .flac (dr_flac), or .wav.
+// The music equalizer applies to all three.
 void playFile(const char *path, uint32_t startMs = 0);
-bool isPlayable(const char *path);  // .mp3 or .wav name
+bool isPlayable(const char *path);  // .mp3, .flac, or .wav name
 void setEq(const oslogic::EqSettings &s); // applied at once; the caller saves it (NVS music/eq)
 oslogic::EqSettings savedEq();             // music/eq from NVS (defaults when unset)
 void seekMs(uint32_t ms);
@@ -57,10 +57,11 @@ uint8_t volume();
 // Format of the music file being played (0s when none).
 struct TrackFormat {
   uint32_t rate;
-  uint32_t bitrate; // bit/s (average for VBR MP3)
+  uint32_t bitrate; // bit/s (average for VBR MP3 / FLAC)
   uint8_t channels;
   uint8_t bits;
   bool mp3;
+  bool flac;
   bool vbr;
 };
 TrackFormat trackFormat();

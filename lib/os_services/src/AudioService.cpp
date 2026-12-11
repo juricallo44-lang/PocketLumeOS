@@ -21,6 +21,11 @@
 #include "os_logic/mp3meta.h"
 
 extern "C" {
+#define DR_FLAC_NO_STDIO
+#define DR_FLAC_NO_OGG
+#define DR_FLAC_NO_SIMD
+#define DR_FLAC_NO_WCHAR
+#include "dr_flac.h"
 #include "esp_aec.h"
 #include "mp3dec.h"
 }
@@ -209,7 +214,7 @@ void renderFx(int16_t *buf, int frames) {
 }
 
 // ---------------------------------------------------------------- main sources
-enum class Main { None, Wav, Chip, Pattern, Drums, Record, Monitor, Call, Sip, Mp3 };
+enum class Main { None, Wav, Chip, Pattern, Drums, Record, Monitor, Call, Sip, Mp3, Flac };
 Main s_main = Main::None;
 bool s_paused = false;
 
@@ -297,7 +302,7 @@ oslogic::EqSettings s_eqSet = oslogic::eqDefaults();
 uint32_t s_eqRate = 0;
 volatile uint32_t s_fmtRate = 0, s_fmtBitrate = 0;
 volatile uint8_t s_fmtCh = 0, s_fmtBits = 0;
-volatile bool s_fmtMp3 = false, s_fmtVbr = false;
+volatile bool s_fmtMp3 = false, s_fmtFlac = false, s_fmtVbr = false;
 
 void eqForRate(uint32_t rate) {
   s_eqRate = rate;
@@ -484,8 +489,171 @@ bool mp3Open(const char *path, uint32_t startMs) {
   s_fmtCh = s_mi.first.channels;
   s_fmtBits = 16;
   s_fmtMp3 = true;
+  s_fmtFlac = false;
   s_fmtVbr = s_mi.vbr;
   return true;
+}
+
+// ---------------------------------------------------------------- FLAC (dr_flac, PSRAM)
+FILE *s_flacFile = nullptr;
+uint32_t s_flacFileSize = 0;
+drflac *s_flac = nullptr;
+int16_t *s_flacPcm = nullptr;
+uint32_t s_flacOutRate = 44100;
+uint8_t s_flacDecim = 1;
+bool s_flacDone = false;
+
+void *flacMalloc(size_t sz, void *) {
+  return heap_caps_malloc(sz ? sz : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void *flacRealloc(void *p, size_t sz, void *) {
+  return heap_caps_realloc(p, sz ? sz : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void flacFree(void *p, void *) {
+  if (p) heap_caps_free(p);
+}
+
+size_t flacOnRead(void *ud, void *out, size_t bytes) {
+  FILE *f = static_cast<FILE *>(ud);
+  FsLock l;
+  return fread(out, 1, bytes, f);
+}
+
+drflac_bool32 flacOnSeek(void *ud, int offset, drflac_seek_origin origin) {
+  FILE *f = static_cast<FILE *>(ud);
+  FsLock l;
+  long cur = ftell(f);
+  if (cur < 0) return DRFLAC_FALSE;
+  int64_t target = 0;
+  if (origin == DRFLAC_SEEK_SET) target = offset;
+  else if (origin == DRFLAC_SEEK_CUR) target = (int64_t)cur + offset;
+  else if (origin == DRFLAC_SEEK_END) target = (int64_t)s_flacFileSize + offset;
+  else return DRFLAC_FALSE;
+  if (target < 0 || target > (int64_t)s_flacFileSize) return DRFLAC_FALSE;
+  return fseek(f, (long)target, SEEK_SET) == 0 ? DRFLAC_TRUE : DRFLAC_FALSE;
+}
+
+drflac_bool32 flacOnTell(void *ud, drflac_int64 *cursor) {
+  FILE *f = static_cast<FILE *>(ud);
+  FsLock l;
+  long cur = ftell(f);
+  if (cur < 0) return DRFLAC_FALSE;
+  *cursor = (drflac_int64)cur;
+  return DRFLAC_TRUE;
+}
+
+void flacClose() {
+  if (s_flac) {
+    drflac_close(s_flac);
+    s_flac = nullptr;
+  }
+  if (s_flacFile) {
+    FsLock l;
+    fclose(s_flacFile);
+    s_flacFile = nullptr;
+  }
+  if (s_flacPcm) {
+    heap_caps_free(s_flacPcm);
+    s_flacPcm = nullptr;
+  }
+  s_flacFileSize = 0;
+  s_flacDone = false;
+  s_flacDecim = 1;
+}
+
+void flacSeekMs(uint32_t ms) {
+  if (!s_flac || !s_flac->sampleRate) return;
+  uint64_t frame = ((uint64_t)ms * s_flac->sampleRate) / 1000ULL;
+  if (s_flac->totalPCMFrameCount > 0 && frame >= s_flac->totalPCMFrameCount) {
+    frame = s_flac->totalPCMFrameCount - 1;
+  }
+  drflac_seek_to_pcm_frame(s_flac, frame);
+  s_posMs = (uint32_t)((s_flac->currentPCMFrame * 1000ULL) / s_flac->sampleRate);
+  s_flacDone = false;
+  s_eq.reset();
+}
+
+bool flacOpen(const char *path, uint32_t startMs) {
+  flacClose();
+  {
+    FsLock l;
+    s_flacFile = fopen(path, "rb");
+    if (s_flacFile && fseek(s_flacFile, 0, SEEK_END) == 0) {
+      long sz = ftell(s_flacFile);
+      s_flacFileSize = sz > 0 ? (uint32_t)sz : 0;
+      fseek(s_flacFile, 0, SEEK_SET);
+    }
+  }
+  if (!s_flacFile || s_flacFileSize < 42) {
+    flacClose();
+    return false;
+  }
+  static const drflac_allocation_callbacks kFlacAlloc = {nullptr, flacMalloc, flacRealloc, flacFree};
+  s_flac = drflac_open(flacOnRead, flacOnSeek, flacOnTell, s_flacFile, &kFlacAlloc);
+  if (!s_flac || s_flac->sampleRate == 0 || s_flac->channels == 0) {
+    flacClose();
+    return false;
+  }
+  uint32_t rate = s_flac->sampleRate;
+  s_flacDecim = 1;
+  while (rate > 48000 && s_flacDecim < 4) {
+    rate /= 2;
+    s_flacDecim *= 2;
+  }
+  if (rate < 8000 || rate > 48000) {
+    flacClose();
+    return false;
+  }
+  s_flacOutRate = rate;
+  size_t pcmBytes = (size_t)kChunk * s_flacDecim * s_flac->channels * sizeof(int16_t);
+  s_flacPcm = static_cast<int16_t *>(heap_caps_malloc(pcmBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!s_flacPcm) {
+    flacClose();
+    return false;
+  }
+  uint32_t durMs = s_flac->totalPCMFrameCount
+                       ? (uint32_t)((s_flac->totalPCMFrameCount * 1000ULL) / s_flac->sampleRate)
+                       : 0;
+  s_durMs = durMs;
+  s_posMs = 0;
+  if (startMs > 0 && (durMs == 0 || startMs < durMs)) flacSeekMs(startMs);
+  s_fmtRate = s_flac->sampleRate;
+  s_fmtBitrate = durMs ? (uint32_t)((uint64_t)s_flacFileSize * 8000ULL / durMs) : 0;
+  s_fmtCh = s_flac->channels;
+  s_fmtBits = s_flac->bitsPerSample;
+  s_fmtMp3 = false;
+  s_fmtFlac = true;
+  s_fmtVbr = true;
+  s_flacDone = false;
+  return true;
+}
+
+int renderFlac(int16_t *buf, int frames) {
+  if (!s_flac || !s_flacPcm) {
+    s_flacDone = true;
+    return 0;
+  }
+  drflac_uint64 want = (drflac_uint64)frames * s_flacDecim;
+  drflac_uint64 got = drflac_read_pcm_frames_s16(s_flac, want, s_flacPcm);
+  if (got == 0) {
+    s_flacDone = true;
+    return 0;
+  }
+  int outFrames = (int)(got / s_flacDecim);
+  if (outFrames == 0 && got > 0) outFrames = 1;
+  uint8_t ch = s_flac->channels;
+  for (int i = 0; i < outFrames; ++i) {
+    drflac_uint64 srcIdx = (drflac_uint64)i * s_flacDecim;
+    if (srcIdx >= got) srcIdx = got - 1;
+    const int16_t *p = s_flacPcm + srcIdx * ch;
+    buf[i * 2] = p[0];
+    buf[i * 2 + 1] = ch >= 2 ? p[1] : p[0];
+  }
+  if (got < want) s_flacDone = true;
+  if (s_flac->sampleRate) {
+    s_posMs = (uint32_t)((s_flac->currentPCMFrame * 1000ULL) / s_flac->sampleRate);
+  }
+  return outFrames;
 }
 
 void wavSeekBytes(uint32_t off) {
@@ -986,16 +1154,19 @@ void sipUplink() {
 void setMain(Main m) {
   if (s_main == Main::Wav && m != Main::Wav) wavClose();
   if (s_main == Main::Mp3 && m != Main::Mp3) mp3Close();
+  if (s_main == Main::Flac && m != Main::Flac) flacClose();
   if (s_main == Main::Record && m != Main::Record) stopRecordInternal(true);
   s_main = m;
   s_paused = false;
-  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Drums || m == Main::Mp3);
-  if (m != Main::Wav && m != Main::Mp3) {
+  bool music =
+      (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Drums || m == Main::Mp3 || m == Main::Flac);
+  if (m != Main::Wav && m != Main::Mp3 && m != Main::Flac) {
     s_fmtRate = 0;
     s_fmtBitrate = 0;
     s_fmtCh = 0;
     s_fmtBits = 0;
     s_fmtMp3 = false;
+    s_fmtFlac = false;
     s_fmtVbr = false;
   }
   SystemState::update([music](SystemStateData &d) { d.musicPlaying = music; });
@@ -1064,7 +1235,7 @@ void handle(AudioCmd &c) {
     s_fmtCh = (uint8_t)s_wi.channels;
     s_fmtBits = (uint8_t)s_wi.bits;
     s_fmtBitrate = s_wi.rate * s_wi.channels * s_wi.bits;
-    s_fmtMp3 = s_fmtVbr = false;
+    s_fmtMp3 = s_fmtFlac = s_fmtVbr = false;
     postState(AudioPlayState::Playing);
     break;
   }
@@ -1083,6 +1254,21 @@ void handle(AudioCmd &c) {
     postState(AudioPlayState::Playing);
     break;
   }
+  case AudioOp::PlayFlac: {
+    setMain(Main::None);
+    const char *path = static_cast<const char *>(c.ptr);
+    if (!path || !flacOpen(path, c.i > 0 ? (uint32_t)c.i : 0)) {
+      postState(AudioPlayState::Error);
+      break;
+    }
+    AudioHal::setRate(s_flacOutRate);
+    eqForRate(s_flacOutRate);
+    s_main = Main::Flac; // setMain would reset the format fields set by flacOpen
+    s_paused = false;
+    SystemState::update([](SystemStateData &d) { d.musicPlaying = true; });
+    postState(AudioPlayState::Playing);
+    break;
+  }
   case AudioOp::SetEq:
     if (c.ptr) {
       memcpy(&s_eqSet, c.ptr, sizeof(s_eqSet));
@@ -1095,6 +1281,10 @@ void handle(AudioCmd &c) {
       uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
       if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
       mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
+    } else if (s_main == Main::Flac) {
+      uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
+      if (s_durMs && ms >= s_durMs) ms = s_durMs - 1;
+      flacSeekMs(ms);
     } else if (s_main == Main::Wav && s_durMs) {
       uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
       wavSeekBytes((uint32_t)((uint64_t)s_wi.dataBytes * ms / s_durMs));
@@ -1194,7 +1384,7 @@ void handle(AudioCmd &c) {
     break;
   case AudioOp::Pause:
     if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Drums ||
-        s_main == Main::Mp3) {
+        s_main == Main::Mp3 || s_main == Main::Flac) {
       s_paused = true;
       postState(AudioPlayState::Paused);
     }
@@ -1211,6 +1401,11 @@ void handle(AudioCmd &c) {
       uint32_t ms = (uint32_t)((uint64_t)s_mi.durationMs * c.u8 / 100);
       if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
       mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
+    }
+    if (s_main == Main::Flac && s_durMs) {
+      uint32_t ms = (uint32_t)((uint64_t)s_durMs * c.u8 / 100);
+      if (ms >= s_durMs) ms = s_durMs - 1;
+      flacSeekMs(ms);
     }
     s_eq.reset();
     break;
@@ -1387,6 +1582,17 @@ void task(void *) {
         }
       }
       break;
+    case Main::Flac:
+      if (!s_paused) {
+        needOut = true;
+        int n = renderFlac(s_frame, kChunk);
+        if (n > 0) s_eq.process(s_frame, n);
+        if (n == 0 && s_flacDone) {
+          setMain(Main::None);
+          postState(AudioPlayState::Finished);
+        }
+      }
+      break;
     case Main::Chip:
     case Main::Pattern:
       if (!s_paused) {
@@ -1473,18 +1679,27 @@ void playWav(const char *path, uint32_t startByte) {
   send(c);
 }
 
-bool isPlayable(const char *path) { return Storage::hasExt(path, "mp3") || Storage::hasExt(path, "wav"); }
+bool isPlayable(const char *path) {
+  return Storage::hasExt(path, "mp3") || Storage::hasExt(path, "flac") || Storage::hasExt(path, "wav");
+}
 
 void playFile(const char *path, uint32_t startMs) {
-  if (!Storage::hasExt(path, "mp3")) {
-    playWav(path, 0);
-    if (startMs) seekMs(startMs);
+  if (Storage::hasExt(path, "mp3")) {
+    AudioCmd c = cmd(AudioOp::PlayMp3);
+    c.ptr = EventBus::dupString(path);
+    c.i = (int32_t)startMs;
+    send(c);
     return;
   }
-  AudioCmd c = cmd(AudioOp::PlayMp3);
-  c.ptr = EventBus::dupString(path);
-  c.i = (int32_t)startMs;
-  send(c);
+  if (Storage::hasExt(path, "flac")) {
+    AudioCmd c = cmd(AudioOp::PlayFlac);
+    c.ptr = EventBus::dupString(path);
+    c.i = (int32_t)startMs;
+    send(c);
+    return;
+  }
+  playWav(path, 0);
+  if (startMs) seekMs(startMs);
 }
 
 void setEq(const oslogic::EqSettings &s) {
@@ -1516,6 +1731,7 @@ TrackFormat trackFormat() {
   f.channels = s_fmtCh;
   f.bits = s_fmtBits;
   f.mp3 = s_fmtMp3;
+  f.flac = s_fmtFlac;
   f.vbr = s_fmtVbr;
   return f;
 }
@@ -1649,7 +1865,7 @@ void sipEnd() {
 AudioPlayState state() { return s_state; }
 bool mainActive() {
   return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Drums ||
-         s_main == Main::Mp3;
+         s_main == Main::Mp3 || s_main == Main::Flac;
 }
 uint32_t positionMs() { return s_posMs; }
 uint32_t durationMs() { return s_durMs; }

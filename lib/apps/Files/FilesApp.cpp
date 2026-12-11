@@ -32,7 +32,7 @@ Kind kindOf(const DirEntry &e) {
     if (Storage::hasExt(n, x)) return Kind::Text;
   for (const char *x : img)
     if (Storage::hasExt(n, x)) return Kind::Image;
-  if (Storage::hasExt(n, "wav") || Storage::hasExt(n, "mp3")) return Kind::Audio;
+  if (Storage::hasExt(n, "wav") || Storage::hasExt(n, "mp3") || Storage::hasExt(n, "flac")) return Kind::Audio;
   return Kind::Other;
 }
 
@@ -526,7 +526,11 @@ private:
     fmtSize(e.isDir ? Storage::dirSize(p) : e.size, sz, sizeof(sz));
     fmtDate(e.mtime, dt, sizeof(dt));
     const char *kind = e.isDir ? "Folder" : kindOf(e) == Kind::Text ? "Text" : kindOf(e) == Kind::Image ? "Image"
-                                         : kindOf(e) == Kind::Audio ? (Storage::hasExt(e.name, "mp3") ? "MP3 audio" : "WAV audio") : "File (no app opens this type)";
+                                         : kindOf(e) == Kind::Audio
+                                               ? (Storage::hasExt(e.name, "mp3")
+                                                      ? "MP3 audio"
+                                                      : (Storage::hasExt(e.name, "flac") ? "FLAC audio" : "WAV audio"))
+                                               : "File (no app opens this type)";
     snprintf(msg, sizeof(msg), "Type: %s\nSize: %s\nModified: %s\nPath: %s", kind, sz, dt, p);
     Ui::info(e.name, msg);
   }

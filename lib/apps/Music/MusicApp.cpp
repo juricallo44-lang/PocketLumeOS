@@ -466,8 +466,8 @@ private:
     tile(grid, "Chiptune", IconId::Game2048, false, Page::Chiptune);
     tile(grid, "Recorder", IconId::Mic, false, Page::Recorder);
     if (MusicLib::count() == 0 && !MusicLib::scanning())
-      Ui::labelWrap(body_, "Copy MP3 or WAV files to a \"music\" folder on the SD card (sub-folders are fine) or in "
-                           "internal storage, then open Library > Scan for music again.",
+      Ui::labelWrap(body_, "Copy MP3, FLAC or WAV files to the SD card (sub-folders are fine) or internal storage, "
+                           "then open Library > Scan for music again.",
                     Theme::small());
   }
 
@@ -486,7 +486,7 @@ private:
       if (!Storage::sdMounted()) {
         snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s  \xE2\x80\xA2  no SD card", MusicLib::count(), d);
       } else if (skipped > 0) {
-        snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s  \xE2\x80\xA2  %d non-MP3/WAV", MusicLib::count(), d, skipped);
+        snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s  \xE2\x80\xA2  %d unsupported", MusicLib::count(), d, skipped);
       } else {
         snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s of music", MusicLib::count(), d);
       }
@@ -640,10 +640,15 @@ private:
       chipsFor_ = key;
       lv_obj_clean(npChips_);
       char a[24];
-      chip(npChips_, t->mp3 ? "MP3" : "WAV");
+      chip(npChips_, t->mp3 ? "MP3" : (t->flac ? "FLAC" : "WAV"));
+      if (t->flac && (f.bits || t->bits)) {
+        snprintf(a, sizeof(a), "%u-bit", (unsigned)(f.bits ? f.bits : t->bits));
+        chip(npChips_, a);
+      }
       uint32_t br = f.rate && f.bitrate ? f.bitrate : t->bitrate;
       if (br) {
-        snprintf(a, sizeof(a), "%lu kbps%s", (unsigned long)(br / 1000), (f.rate ? f.vbr : t->vbr) ? " VBR" : "");
+        snprintf(a, sizeof(a), "%lu kbps%s", (unsigned long)(br / 1000),
+                 (!t->flac && (f.rate ? f.vbr : t->vbr)) ? " VBR" : "");
         chip(npChips_, a);
       }
       uint32_t rate = f.rate ? f.rate : t->rate;
@@ -1109,6 +1114,7 @@ private:
     else snprintf(kb, sizeof(kb), "%lu KB", (unsigned long)((t->size + 1023) / 1024));
     char fmt[48];
     if (t->mp3) snprintf(fmt, sizeof(fmt), "MP3, %lu kbps%s", (unsigned long)(t->bitrate / 1000), t->vbr ? " VBR" : "");
+    else if (t->flac) snprintf(fmt, sizeof(fmt), "FLAC, %u-bit, %lu kbps", t->bits, (unsigned long)(t->bitrate / 1000));
     else snprintf(fmt, sizeof(fmt), "WAV, %u-bit PCM", t->bits);
     char extra[40] = "";
     if (t->trackNo && t->year) snprintf(extra, sizeof(extra), "Track %u, %u\n", t->trackNo, t->year);

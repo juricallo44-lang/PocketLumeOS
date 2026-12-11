@@ -67,6 +67,7 @@ enum class AudioOp : uint8_t {
   PlayDrums,   // ptr = DrumPattern copy
   UpdateDrums, // ptr = DrumPattern copy (live update without resetting beat)
   TriggerDrum, // u8 = voice (0=Kick, 1=Snare, 2=Hat, 3=Clap, 4=Bass), i = MIDI note for bass
+  PlayFlac,    // ptr = path; i = start position in ms
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,

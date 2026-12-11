@@ -14,6 +14,7 @@
 #include "AudioService.h"
 #include "Log.h"
 #include "Storage.h"
+#include "os_logic/flacmeta.h"
 #include "os_logic/mp3meta.h"
 
 namespace MusicLib {
@@ -125,6 +126,33 @@ bool probeFile(const char *path, uint32_t size, Track &t) {
     Storage::lock();
     fclose(f);
     Storage::unlock();
+  } else if (Storage::hasExt(path, "flac")) {
+    t.flac = true;
+    Storage::lock();
+    FILE *f = fopen(path, "rb");
+    Storage::unlock();
+    if (!f) return false;
+    oslogic::FlacInfo fi;
+    if (oslogic::probeFlac(readAt, f, size, fi)) {
+      strlcpy(t.title, fi.title, sizeof(t.title));
+      strlcpy(t.artist, fi.artist, sizeof(t.artist));
+      strlcpy(t.album, fi.album, sizeof(t.album));
+      t.trackNo = fi.track;
+      t.year = fi.year;
+      t.artOffset = fi.artOffset;
+      t.artLen = fi.artLen;
+      t.artPng = fi.artPng;
+      t.valid = true;
+      t.durMs = fi.durationMs;
+      t.rate = fi.rate;
+      t.bitrate = fi.bitrate;
+      t.channels = fi.channels;
+      t.bits = fi.bits;
+      t.vbr = true;
+    }
+    Storage::lock();
+    fclose(f);
+    Storage::unlock();
   } else {
     AudioService::WavInfo wi;
     if (AudioService::probeWav(path, wi)) {
@@ -184,7 +212,7 @@ void sortTracks(Track *arr, int n) {
 }
 
 bool isOtherAudio(const char *name) {
-  static const char *const kOther[] = {"flac", "m4a", "aac", "ogg", "opus", "wma", "alac", "aiff", "aif", "ape"};
+  static const char *const kOther[] = {"m4a", "aac", "ogg", "opus", "wma", "alac", "aiff", "aif", "ape"};
   const char *ext = Storage::extension(name);
   if (!ext || !ext[0]) return false;
   for (const char *e : kOther)

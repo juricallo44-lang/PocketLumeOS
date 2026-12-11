@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "os_logic/eq.h"
+#include "os_logic/flacmeta.h"
 #include "os_logic/mp3meta.h"
 #include "os_logic/playqueue.h"
 #include "os_logic/touchcal.h"
@@ -432,6 +433,111 @@ void test_touchcal_rejects() {
   TEST_ASSERT_FALSE(touchCalPlausible(nan, 320, 480));
 }
 
+static void test_flac_probe() {
+  std::vector<uint8_t> f;
+  auto pushBe32 = [&](uint32_t v) {
+    f.push_back((v >> 24) & 0xFF);
+    f.push_back((v >> 16) & 0xFF);
+    f.push_back((v >> 8) & 0xFF);
+    f.push_back(v & 0xFF);
+  };
+  auto pushStr = [&](const char *s) {
+    while (*s) f.push_back((uint8_t)*s++);
+  };
+  auto pushBlkHdr = [&](bool last, uint8_t type, uint32_t len) {
+    f.push_back((last ? 0x80 : 0x00) | (type & 0x7F));
+    f.push_back((len >> 16) & 0xFF);
+    f.push_back((len >> 8) & 0xFF);
+    f.push_back(len & 0xFF);
+  };
+
+  pushStr("fLaC");
+  // Block 0: STREAMINFO (44100 Hz, 2 ch, 16-bit, 441000 samples = 10.0 s)
+  pushBlkHdr(false, 0, 34);
+  for (int i = 0; i < 10; ++i) f.push_back(0);
+  uint32_t rate = 44100;
+  uint8_t ch = 2 - 1;
+  uint8_t bps = 16 - 1;
+  uint64_t total = 441000;
+  f.push_back((rate >> 12) & 0xFF);
+  f.push_back((rate >> 4) & 0xFF);
+  f.push_back(((rate & 0x0F) << 4) | (ch << 1) | ((bps >> 4) & 1));
+  f.push_back(((bps & 0x0F) << 4) | ((total >> 32) & 0x0F));
+  f.push_back((total >> 24) & 0xFF);
+  f.push_back((total >> 16) & 0xFF);
+  f.push_back((total >> 8) & 0xFF);
+  f.push_back(total & 0xFF);
+  for (int i = 0; i < 16; ++i) f.push_back(0); // MD5
+
+  // Block 4: VORBIS_COMMENT
+  std::vector<uint8_t> vc;
+  auto vcLe32 = [&](uint32_t v) {
+    vc.push_back(v & 0xFF);
+    vc.push_back((v >> 8) & 0xFF);
+    vc.push_back((v >> 16) & 0xFF);
+    vc.push_back((v >> 24) & 0xFF);
+  };
+  auto vcTag = [&](const char *s) {
+    uint32_t l = (uint32_t)strlen(s);
+    vcLe32(l);
+    for (uint32_t i = 0; i < l; ++i) vc.push_back((uint8_t)s[i]);
+  };
+  vcTag("libFLAC");
+  vcLe32(5);
+  vcTag("TITLE=Midnight Groove");
+  vcTag("ARTIST=Pocket Band");
+  vcTag("ALBUM=Jellyfin Hits");
+  vcTag("TRACKNUMBER=7/12");
+  vcTag("DATE=2025-05-01");
+  pushBlkHdr(false, 4, (uint32_t)vc.size());
+  f.insert(f.end(), vc.begin(), vc.end());
+
+  // Block 6: PICTURE (Front cover JPEG, 16 dummy bytes)
+  const char *mime = "image/jpeg";
+  uint32_t picLen = 4 + 4 + (uint32_t)strlen(mime) + 4 + 16 + 4 + 16;
+  pushBlkHdr(true, 6, picLen);
+  pushBe32(3); // front cover
+  pushBe32((uint32_t)strlen(mime));
+  pushStr(mime);
+  pushBe32(0); // empty desc
+  pushBe32(100);
+  pushBe32(100);
+  pushBe32(24);
+  pushBe32(0);
+  pushBe32(16);
+  uint32_t expectedArtOff = (uint32_t)f.size();
+  for (int i = 0; i < 16; ++i) f.push_back(0xAA);
+
+  auto rd = [](void *ctx, uint32_t off, uint8_t *buf, size_t len) -> size_t {
+    const auto *v = static_cast<const std::vector<uint8_t> *>(ctx);
+    if (off >= v->size()) return 0;
+    size_t n = v->size() - off;
+    if (n > len) n = len;
+    memcpy(buf, v->data() + off, n);
+    return n;
+  };
+
+  FlacInfo fi{};
+  TEST_ASSERT_TRUE(probeFlac(rd, &f, (uint32_t)f.size(), fi));
+  TEST_ASSERT_EQUAL_UINT32(44100, fi.rate);
+  TEST_ASSERT_EQUAL_UINT8(2, fi.channels);
+  TEST_ASSERT_EQUAL_UINT8(16, fi.bits);
+  TEST_ASSERT_EQUAL_UINT32(10000, fi.durationMs);
+  TEST_ASSERT_EQUAL_STRING("Midnight Groove", fi.title);
+  TEST_ASSERT_EQUAL_STRING("Pocket Band", fi.artist);
+  TEST_ASSERT_EQUAL_STRING("Jellyfin Hits", fi.album);
+  TEST_ASSERT_EQUAL_UINT16(7, fi.track);
+  TEST_ASSERT_EQUAL_UINT16(2025, fi.year);
+  TEST_ASSERT_EQUAL_UINT32(expectedArtOff, fi.artOffset);
+  TEST_ASSERT_EQUAL_UINT32(16, fi.artLen);
+  TEST_ASSERT_FALSE(fi.artPng);
+
+  // Invalid data rejected
+  uint8_t junk[64] = {0};
+  std::vector<uint8_t> bad(junk, junk + sizeof(junk));
+  TEST_ASSERT_FALSE(probeFlac(rd, &bad, (uint32_t)bad.size(), fi));
+}
+
 void runMediaTests() {
   RUN_TEST(test_eq_peaking_and_shelves);
   RUN_TEST(test_eq_presets_and_config);
@@ -439,6 +545,7 @@ void runMediaTests() {
   RUN_TEST(test_mp3_header);
   RUN_TEST(test_id3_and_xing);
   RUN_TEST(test_id3v1_only);
+  RUN_TEST(test_flac_probe);
   RUN_TEST(test_queue_basic_and_repeat);
   RUN_TEST(test_queue_edit);
   RUN_TEST(test_queue_shuffle_and_remap);

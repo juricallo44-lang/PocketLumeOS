@@ -1,0 +1,22 @@
+{
+  "name": "dr_flac",
+  "version": "0.13.5",
+  "description": "Public-domain single-header FLAC decoder (David Reid)",
+  "license": "MIT-0",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src",
+    "flags": [
+      "-DDR_FLAC_NO_STDIO",
+      "-DDR_FLAC_NO_OGG",
+      "-DDR_FLAC_NO_SIMD",
+      "-DDR_FLAC_NO_WCHAR",
+      "-Wno-unused-function",
+      "-Wno-sign-compare",
+      "-Wno-type-limits",
+      "-Wno-unused-parameter"
+    ]
+  }
+}
