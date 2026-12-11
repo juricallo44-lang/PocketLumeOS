@@ -20,7 +20,8 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 - **Pin map:** `lib/es3c35p_hal/include/board_pins.h`
 
 ### Companion Camera Node (`camera_node/`)
-- **MCU:** Separate ESP32-S3 board with OV7670 camera, streaming JPEG over ESP-NOW using shared `lib/os_logic`, `lib/cam_crypto`, and `lib/esp_new_jpeg`.
+- **MCU:** Separate ESP32-S3 or ESP32 camera board streaming JPEG over encrypted ESP-NOW using shared `lib/os_logic` and `lib/cam_crypto` (plus `lib/esp_new_jpeg` for OV7670 software JPEG; native hardware JPEG for OV2640/OV3660/OV5640 boards).
+- **Multi-board Ports:** See [`docs/BOARDS.md`](BOARDS.md) for all **6 Phone board ports** (`es3c35p`, `jc3248w535`, `waveshare_s3_35`, `cyd_s3_3248s035`, `s3_devkit_st7796`, `s3_devkit_ili9488`) and **7 Camera Node ports** (`camera_node`, `esp32s3_cam`, `xiao_esp32s3_sense`, `esp32s3_eye`, `m5stack_cams3`, `esp32_cam_aithinker`, `esp32_wrover_cam`).
 - **Important:** Always verify the serial port (`pio device list`) before flashing so you never flash the phone firmware onto the camera node (or vice versa).
 
 ### Planned Future Hardware Upgrades (Discussed)
@@ -57,7 +58,7 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 ### Key App & Service Improvements
 - **AI Assistant (`lib/apps/AiAssistant/`, `lib/os_logic/src/aichat.cpp`):** Google Gemini & NVIDIA NIM with live `/models` picker, photo/text file attachments, and proper LVGL 8.3 line wrapping.
 - **Linphone SIP (`lib/os_services/src/SipService.cpp`, `MessagesApp.cpp`):** TCP `;alias` + public `Contact` re-registration, RFC 3862 `message/cpim` unwrapping, 512-char messages, fast STUN caching, Dynamic Island call notification, fixed keyboard ancestor scroll.
-- **Music (`lib/apps/Music/MusicLibrary.cpp`):** Replaced recursive `qsort` on 484-byte `Track` structs with O(1)-stack iterative heapsort with periodic `vTaskDelay(1)` yields.
+- **Music (`lib/apps/Music/MusicLibrary.cpp`, `lib/dr_flac/`):** Supports MP3, WAV, and native **FLAC** (`dr_flac` in PSRAM + `os_logic/flacmeta`); replaced recursive `qsort` on `Track` structs with O(1)-stack iterative heapsort with periodic `vTaskDelay(1)` yields.
 - **Web Flasher & SEO (`web/`):** `robots.txt`, `sitemap.xml`, `favicon.svg`, OpenGraph/Twitter/JSON-LD (`PocketlumeOS` / `Pocket Lume OS`), Google Search Console verification tag, and automatic IndexNow ping in `.github/workflows/pages.yml`.
 
 ---
@@ -83,5 +84,4 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 1. **Publish `v1.0.2` Release:** Update `web/store/ota.json` to `1.0.2`, run all 5 verification checks, tag `v1.0.2`, and push tag (`git tag -a v1.0.2 -m "..." && git push origin v1.0.2`) — `.github/workflows/release.yml` automatically builds both firmwares + OTA `.bin`, publishes the GitHub Release, and updates the web flasher.
 2. **Optional Hardware Drivers (when parts arrive):**
    - `CellularService` for `SIMCOM A7670E-FASE` (UART0 `GPIO 43/44`: 4G PPP data, SMS, signal bars, GPS).
-   - `esp32s3_cam` (`OV3660`/`OV5640`) target in `camera_node/platformio.ini`.
    - `p4_hal` + 1024×600 tablet layout for the VIEWE 7" ESP32-P4 board.

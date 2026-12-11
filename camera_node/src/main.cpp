@@ -23,7 +23,9 @@
 
 #include "CamCrypto.h"
 #include "cam_pins.h"
+#if !CAM_USE_HW_JPEG
 #include "esp_jpeg_enc.h"
+#endif
 #include "os_logic/camproto.h"
 #include "os_logic/pixels.h"
 
@@ -45,11 +47,30 @@ constexpr int kTxFifo = 24;
 constexpr int kRxDepth = 24;
 
 uint8_t maxFps(Res r) { return r == Res::Qqvga ? 30 : r == Res::Vga ? 15 : 25; }
+#if CAM_USE_HW_JPEG
+Res sensorRes(Res r) { return r; }
+framesize_t frameSize(Res r) {
+  return r == Res::Vga ? FRAMESIZE_VGA : (r == Res::Qqvga ? FRAMESIZE_QQVGA : FRAMESIZE_QVGA);
+}
+int hwJpegQuality(uint8_t q) {
+  // OV2640/OV3660/OV5640 quality is inverted (4 = highest, 63 = lowest)
+  int v = 63 - ((int)q * 55) / 100;
+  if (v < 6) v = 6;
+  if (v > 60) v = 60;
+  return v;
+}
+#else
 // The OV7670 driver's own 160x120 mode gives frames of the wrong length
 // (30720 bytes, not 38400), which it then drops: 160x120 is captured at
 // 320x240 and halved here (oslogic::halveYuyv / halveRgb565be).
 Res sensorRes(Res r) { return r == Res::Qqvga ? Res::Qvga : r; }
 framesize_t frameSize(Res r) { return r == Res::Vga ? FRAMESIZE_VGA : FRAMESIZE_QVGA; }
+#endif
+
+uint8_t *allocFrameBuf(size_t n) {
+  uint8_t *p = static_cast<uint8_t *>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
+  return p ? p : static_cast<uint8_t *>(heap_caps_malloc(n, MALLOC_CAP_DEFAULT));
+}
 
 // Radio rates for stream chunks, slowest (longest range) first.
 struct RateStep {
@@ -280,7 +301,8 @@ void led(uint8_t r, uint8_t g, uint8_t b) {
   last = c;
   rgbLedWrite(CAM_LED_PIN, r, g, b);
 #else
-  digitalWrite(CAM_LED_PIN, (r | g | b) ? HIGH : LOW);
+  bool on = (r | g | b) != 0;
+  digitalWrite(CAM_LED_PIN, (on ^ (CAM_LED_ACTIVE_LOW != 0)) ? HIGH : LOW);
 #endif
 #else
   (void)r;
@@ -409,6 +431,16 @@ bool cameraStart(Res r, bool first) {
   c.pin_pwdn = CAM_PIN_PWDN;
   c.pin_reset = CAM_PIN_RESET;
   c.xclk_freq_hz = CAM_XCLK_HZ;
+#if CAM_USE_HW_JPEG
+  c.pixel_format = PIXFORMAT_JPEG;
+  c.frame_size = frameSize(r);
+  c.jpeg_quality = hwJpegQuality(kDefaultQuality);
+  c.fb_count = psramFound() ? 2 : 1;
+  c.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;
+  if (!first) esp_camera_deinit();
+  esp_err_t e = esp_camera_init(&c);
+#else
   // The OV7670 has no JPEG engine: frames are encoded in software.
   c.pixel_format = first || g_yuv ? PIXFORMAT_YUV422 : PIXFORMAT_RGB565;
   c.frame_size = frameSize(r);
@@ -423,6 +455,7 @@ bool cameraStart(Res r, bool first) {
     c.pixel_format = PIXFORMAT_RGB565;
     e = esp_camera_init(&c);
   }
+#endif
   if (e != ESP_OK) {
     Serial.printf("camera: init at %dx%d failed (0x%x) - check the wiring in cam_pins.h\n", resWidth(r), resHeight(r),
                   (unsigned)e);
@@ -436,13 +469,15 @@ bool cameraStart(Res r, bool first) {
     if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
     if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
     if (first)
-      Serial.printf("camera: sensor PID 0x%02X ready, %s\n", (unsigned)s->id.PID, g_yuv ? "YUV 4:2:2" : "RGB565");
+      Serial.printf("camera: %s PID 0x%02X ready, %s\n", CAM_BOARD_NAME, (unsigned)s->id.PID,
+                    CAM_USE_HW_JPEG ? "HW-JPEG" : (g_yuv ? "YUV 4:2:2" : "RGB565"));
   }
   return true;
 }
 
 bool cameraInit() { return cameraStart(Res::Qvga, true); }
 
+#if !CAM_USE_HW_JPEG
 // JPEG encoding with Espressif's esp_new_jpeg (lib/esp_new_jpeg):
 // it takes the sensor's YUYV straight (no RGB step) and is several times
 // faster than esp32-camera's frame2jpg on the ESP32-S3. Each frame opens its
@@ -493,34 +528,55 @@ bool encodeJpeg(const camera_fb_t &f, bool yuv, uint8_t quality, uint8_t *&out, 
   outLen = (size_t)n;
   return true;
 }
+#endif
 
 void encTask(void *) {
   Res cur = Res::Qvga; // cameraInit starts the sensor at 320x240
   bool vflip = false, mirror = false;
   int settle = 0; // frames to skip after a restart while exposure settles
+#if CAM_USE_HW_JPEG
+  int curHwQ = hwJpegQuality(kDefaultQuality);
+#else
   uint8_t *halfBuf = nullptr; // 160x120 frames, made from 320x240 ones
+#endif
   for (;;) {
     EncJob j;
     if (xQueueReceive(g_encReq, &j, portMAX_DELAY) != pdTRUE) continue;
     bool restarted = false;
+    sensor_t *s = g_cameraOk ? esp_camera_sensor_get() : nullptr;
     if (sensorRes(j.res) != cur) {
       uint32_t t0 = millis();
-      if (cameraStart(sensorRes(j.res), false)) {
-        cur = sensorRes(j.res);
-      } else if (!cameraStart(cur, false)) { // back to the size that worked
-        g_cameraOk = false;
+#if CAM_USE_HW_JPEG
+      if (s && s->set_framesize && s->set_framesize(s, frameSize(j.res)) == 0) {
+        cur = j.res;
+        settle = 2;
+      } else
+#endif
+      {
+        if (cameraStart(sensorRes(j.res), false)) {
+          cur = sensorRes(j.res);
+        } else if (!cameraStart(cur, false)) { // back to the size that worked
+          g_cameraOk = false;
+        }
+        restarted = true;
+        settle = 4;
       }
-      restarted = true;
-      settle = 4;
+      s = g_cameraOk ? esp_camera_sensor_get() : nullptr;
       Serial.printf("camera: now %dx%d (%lu ms)\n", resWidth(cur), resHeight(cur), (unsigned long)(millis() - t0));
     }
-    sensor_t *s = g_cameraOk ? esp_camera_sensor_get() : nullptr;
     if (s && (restarted || vflip != g_wantVflip || mirror != g_wantMirror)) {
       vflip = g_wantVflip;
       mirror = g_wantMirror;
       if (s->set_vflip) s->set_vflip(s, vflip ? 1 : 0);
       if (s->set_hmirror) s->set_hmirror(s, mirror ? 1 : 0);
     }
+#if CAM_USE_HW_JPEG
+    int wantQ = hwJpegQuality(j.quality);
+    if (s && s->set_quality && (restarted || wantQ != curHwQ)) {
+      curHwQ = wantQ;
+      s->set_quality(s, curHwQ);
+    }
+#endif
     uint32_t tCap = millis();
     camera_fb_t *fb = s ? esp_camera_fb_get() : nullptr;
     for (; settle > 0 && fb; --settle) {
@@ -531,6 +587,19 @@ void encTask(void *) {
     uint8_t *out = nullptr;
     size_t len = 0;
     Res outRes = sensorRes(j.res) == cur ? j.res : cur; // a failed restart keeps the old size
+#if CAM_USE_HW_JPEG
+    bool ok = fb && fb->format == PIXFORMAT_JPEG && fb->len > 0;
+    if (ok) {
+      out = allocFrameBuf(fb->len);
+      ok = out != nullptr;
+      if (ok) {
+        memcpy(out, fb->buf, fb->len);
+        len = fb->len;
+      }
+    }
+    // Hardware JPEG sensors deliver JPEG even on snapshot requests
+    j.raw = false;
+#else
     bool ok = fb && fb->width == (size_t)resWidth(cur) && fb->len == rawFrameLen(cur);
     camera_fb_t half;
     camera_fb_t *src = fb;
@@ -550,7 +619,7 @@ void encTask(void *) {
       }
     }
     if (ok && j.raw) { // lossless: the sensor's own pixels
-      out = static_cast<uint8_t *>(heap_caps_malloc(src->len, MALLOC_CAP_SPIRAM));
+      out = allocFrameBuf(src->len);
       ok = out != nullptr;
       if (ok) {
         memcpy(out, src->buf, src->len);
@@ -559,6 +628,7 @@ void encTask(void *) {
     } else if (ok) {
       ok = encodeJpeg(*src, g_yuv, j.quality, out, len);
     }
+#endif
     if (!j.snapshot) {
       uint32_t done = millis();
       g_statCapMs += tEnc - tCap;
@@ -1063,7 +1133,7 @@ void setup() {
 
   // the receive queue holds whole ESP-NOW v2 packets: keep it in PSRAM
   static StaticQueue_t rxq;
-  auto *rxStore = static_cast<uint8_t *>(heap_caps_malloc((size_t)kRxDepth * sizeof(Rx), MALLOC_CAP_SPIRAM));
+  auto *rxStore = allocFrameBuf((size_t)kRxDepth * sizeof(Rx));
   g_rx = rxStore ? xQueueCreateStatic(kRxDepth, sizeof(Rx), rxStore, &rxq) : xQueueCreate(8, sizeof(Rx));
   g_encReq = xQueueCreate(1, sizeof(EncJob));
   if (esp_now_init() != ESP_OK) {
