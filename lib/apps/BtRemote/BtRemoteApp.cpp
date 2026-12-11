@@ -2,11 +2,13 @@
 
 #include <Arduino.h>
 #include <atomic>
+#include <esp_heap_caps.h>
 #include <new>
 #include <stdio.h>
 #include <string.h>
 
 #include "AudioService.h"
+#include "Log.h"
 #include "Theme.h"
 #include "Toast.h"
 #include "Widgets.h"
@@ -21,8 +23,13 @@
 #include <BLESecurity.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <host/ble_att.h>
+#include <host/ble_gatt.h>
+#include <host/ble_hs.h>
+#include <host/ble_uuid.h>
+#include <os/os_mbuf.h>
+#endif
 #else
 #define OS_HAS_BLE_HID 0
 #endif
@@ -56,8 +63,6 @@ constexpr uint16_t kMediaPlayPause = 1u << 3;
 constexpr uint16_t kMediaMute = 1u << 4;
 constexpr uint16_t kMediaVolUp = 1u << 5;
 constexpr uint16_t kMediaVolDown = 1u << 6;
-constexpr uint16_t kMediaFfwd = 1u << 7;
-constexpr uint16_t kMediaRew = 1u << 8;
 
 struct KeyStroke {
   uint8_t mod;
@@ -120,7 +125,7 @@ bool asciiToHid(char ch, KeyStroke &out) {
   }
 }
 
-enum class BtState : uint8_t { Off = 0, Starting, Advertising, Connected };
+enum class BtState : uint8_t { Off = 0, Starting, Advertising, Connected, Error };
 
 #if OS_HAS_BLE_HID
 
@@ -179,25 +184,153 @@ const uint8_t kHidReportMap[] = {
     0xC0,             // End Collection
 };
 
-// Lazily initialized singleton BLE HID stack (0 RAM until user taps Start BT).
+#if defined(CONFIG_NIMBLE_ENABLED)
+
+// Static NimBLE GATT HID service definition:
+// Uses 0 bytes of heap AND properly registers BOTH 0x2A4D Input Report
+// characteristics (Report ID 1 Keyboard + Report ID 2 Consumer Control),
+// which Arduino's BLEService::addCharacteristic drops on duplicate UUIDs.
+const ble_uuid16_t kUuidSvcDevInfo = BLE_UUID16_INIT(0x180A);
+const ble_uuid16_t kUuidSvcBattery = BLE_UUID16_INIT(0x180F);
+const ble_uuid16_t kUuidSvcHid = BLE_UUID16_INIT(0x1812);
+
+const ble_uuid16_t kUuidChrMfg = BLE_UUID16_INIT(0x2A29);
+const ble_uuid16_t kUuidChrPnp = BLE_UUID16_INIT(0x2A50);
+const ble_uuid16_t kUuidChrBat = BLE_UUID16_INIT(0x2A19);
+const ble_uuid16_t kUuidChrHidInfo = BLE_UUID16_INIT(0x2A4A);
+const ble_uuid16_t kUuidChrRepMap = BLE_UUID16_INIT(0x2A4B);
+const ble_uuid16_t kUuidChrHidCtrl = BLE_UUID16_INIT(0x2A4C);
+const ble_uuid16_t kUuidChrReport = BLE_UUID16_INIT(0x2A4D);
+const ble_uuid16_t kUuidChrProto = BLE_UUID16_INIT(0x2A4E);
+const ble_uuid16_t kUuidDscRepRef = BLE_UUID16_INIT(0x2908);
+
+uint16_t s_batHandle = 0;
+uint16_t s_keyHandle = 0;
+uint16_t s_mediaHandle = 0;
+uint8_t s_protoMode = 1;
+uint8_t s_lastKeyRep[8] = {};
+uint8_t s_lastMediaRep[2] = {};
+
+const uint8_t kMfgStr[] = "Pocketlume";
+const uint8_t kPnpId[7] = {0x02, 0x02, 0xE5, 0x11, 0xA1, 0x10, 0x02};
+const uint8_t kHidInfo[4] = {0x11, 0x01, 0x00, 0x01};
+const uint8_t kBatLevel = 100;
+const uint8_t kRepRefKey[2] = {0x01, 0x01};
+const uint8_t kRepRefMedia[2] = {0x02, 0x01};
+
+int nimbleReadBlob(os_mbuf *om, const void *data, uint16_t len) {
+  return os_mbuf_append(om, data, len) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, void *arg) {
+  uintptr_t tag = reinterpret_cast<uintptr_t>(arg);
+  if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR || ctxt->op == BLE_GATT_ACCESS_OP_READ_DSC) {
+    switch (tag) {
+      case 1: return nimbleReadBlob(ctxt->om, kMfgStr, sizeof(kMfgStr) - 1);
+      case 2: return nimbleReadBlob(ctxt->om, kPnpId, sizeof(kPnpId));
+      case 3: return nimbleReadBlob(ctxt->om, &kBatLevel, 1);
+      case 4: return nimbleReadBlob(ctxt->om, kHidInfo, sizeof(kHidInfo));
+      case 5: return nimbleReadBlob(ctxt->om, kHidReportMap, sizeof(kHidReportMap));
+      case 6: return nimbleReadBlob(ctxt->om, &s_protoMode, 1);
+      case 7: return nimbleReadBlob(ctxt->om, s_lastKeyRep, sizeof(s_lastKeyRep));
+      case 8: return nimbleReadBlob(ctxt->om, s_lastMediaRep, sizeof(s_lastMediaRep));
+      case 9: return nimbleReadBlob(ctxt->om, kRepRefKey, sizeof(kRepRefKey));
+      case 10: return nimbleReadBlob(ctxt->om, kRepRefMedia, sizeof(kRepRefMedia));
+      default: return 0;
+    }
+  }
+  if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+    if (tag == 6 && OS_MBUF_PKTLEN(ctxt->om) >= 1) {
+      uint16_t copied = 0;
+      ble_hs_mbuf_to_flat(ctxt->om, &s_protoMode, 1, &copied);
+    }
+    return 0;
+  }
+  return 0;
+}
+
+struct ble_gatt_dsc_def kDscKey[] = {
+    {&kUuidDscRepRef.u, BLE_ATT_F_READ, 0, gattAccessCb, reinterpret_cast<void *>(9)},
+    {nullptr, 0, 0, nullptr, nullptr},
+};
+
+struct ble_gatt_dsc_def kDscMedia[] = {
+    {&kUuidDscRepRef.u, BLE_ATT_F_READ, 0, gattAccessCb, reinterpret_cast<void *>(10)},
+    {nullptr, 0, 0, nullptr, nullptr},
+};
+
+const struct ble_gatt_chr_def kDevInfoChrs[] = {
+    {&kUuidChrMfg.u, gattAccessCb, reinterpret_cast<void *>(1), nullptr, BLE_GATT_CHR_F_READ, 0, nullptr, nullptr},
+    {&kUuidChrPnp.u, gattAccessCb, reinterpret_cast<void *>(2), nullptr, BLE_GATT_CHR_F_READ, 0, nullptr, nullptr},
+    {nullptr, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr},
+};
+
+const struct ble_gatt_chr_def kBatteryChrs[] = {
+    {&kUuidChrBat.u, gattAccessCb, reinterpret_cast<void *>(3), nullptr,
+     BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, 0, &s_batHandle, nullptr},
+    {nullptr, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr},
+};
+
+const struct ble_gatt_chr_def kHidChrs[] = {
+    {&kUuidChrHidInfo.u, gattAccessCb, reinterpret_cast<void *>(4), nullptr, BLE_GATT_CHR_F_READ, 0, nullptr, nullptr},
+    {&kUuidChrRepMap.u, gattAccessCb, reinterpret_cast<void *>(5), nullptr, BLE_GATT_CHR_F_READ, 0, nullptr, nullptr},
+    {&kUuidChrHidCtrl.u, gattAccessCb, reinterpret_cast<void *>(11), nullptr, BLE_GATT_CHR_F_WRITE_NO_RSP, 0, nullptr,
+     nullptr},
+    {&kUuidChrProto.u, gattAccessCb, reinterpret_cast<void *>(6), nullptr,
+     BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP, 0, nullptr, nullptr},
+    {&kUuidChrReport.u, gattAccessCb, reinterpret_cast<void *>(7), kDscKey,
+     BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, 0, &s_keyHandle, nullptr},
+    {&kUuidChrReport.u, gattAccessCb, reinterpret_cast<void *>(8), kDscMedia,
+     BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, 0, &s_mediaHandle, nullptr},
+    {nullptr, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr},
+};
+
+const struct ble_gatt_svc_def kNimbleHidSvcs[] = {
+    {BLE_GATT_SVC_TYPE_PRIMARY, &kUuidSvcDevInfo.u, nullptr, kDevInfoChrs},
+    {BLE_GATT_SVC_TYPE_PRIMARY, &kUuidSvcBattery.u, nullptr, kBatteryChrs},
+    {BLE_GATT_SVC_TYPE_PRIMARY, &kUuidSvcHid.u, nullptr, kHidChrs},
+    {0, nullptr, nullptr, nullptr},
+};
+
+#endif // CONFIG_NIMBLE_ENABLED
+
+// Lazily initialized singleton BLE HID stack (0 BLE RAM until user taps Start).
+// Initializes directly on uiTask's 16 KB internal RAM stack via lv_async_call
+// so we never waste 8 KB of internal DRAM on an extra init task stack.
 struct HidEngine {
   std::atomic<uint8_t> state{static_cast<uint8_t>(BtState::Off)};
   std::atomic<bool> wantAdv{false};
+  std::atomic<bool> initScheduled{false};
   bool initialized = false;
+  char lastErr[48] = {};
   BLEServer *server = nullptr;
+#if defined(CONFIG_NIMBLE_ENABLED)
+  std::atomic<uint16_t> connHandle{BLE_HS_CONN_HANDLE_NONE};
+#else
   BLEHIDDevice *hid = nullptr;
   BLECharacteristic *inKey = nullptr;
   BLECharacteristic *inMedia = nullptr;
+#endif
 
   class ServerCb : public BLEServerCallbacks {
   public:
     using BLEServerCallbacks::onConnect;
     using BLEServerCallbacks::onDisconnect;
     explicit ServerCb(HidEngine *e) : eng(e) {}
+#if defined(CONFIG_NIMBLE_ENABLED)
+    void onConnect(BLEServer *, ble_gap_conn_desc *desc) override {
+      if (desc) eng->connHandle.store(desc->conn_handle);
+      eng->state.store(static_cast<uint8_t>(BtState::Connected));
+    }
+#else
     void onConnect(BLEServer *) override {
       eng->state.store(static_cast<uint8_t>(BtState::Connected));
     }
+#endif
     void onDisconnect(BLEServer *) override {
+#if defined(CONFIG_NIMBLE_ENABLED)
+      eng->connHandle.store(BLE_HS_CONN_HANDLE_NONE);
+#endif
       if (eng->wantAdv.load()) {
         eng->state.store(static_cast<uint8_t>(BtState::Advertising));
         BLEDevice::startAdvertising();
@@ -222,58 +355,116 @@ struct HidEngine {
 #endif
   };
 
-  static void initTask(void *arg) {
-    auto *self = static_cast<HidEngine *>(arg);
-    if (!self->initialized) {
-      BLEDevice::init("Pocketlume Remote");
+  ServerCb srvCb{this};
+  SecurityCb secCb{};
 
-      auto *sec = new (std::nothrow) BLESecurity();
-      if (sec) {
-        sec->setCapability(ESP_IO_CAP_NONE);
-        sec->setAuthenticationMode(true, false, true);
-      }
-      auto *secCb = new (std::nothrow) SecurityCb();
-      if (secCb) BLEDevice::setSecurityCallbacks(secCb);
+  void fail(const char *msg) {
+    strlcpy(lastErr, msg, sizeof(lastErr));
+    wantAdv.store(false);
+    state.store(static_cast<uint8_t>(BtState::Error));
+    Log::printf("bt_hid: %s\n", msg);
+  }
 
-      self->server = BLEDevice::createServer();
-      auto *srvCb = new (std::nothrow) ServerCb(self);
-      if (self->server && srvCb) self->server->setCallbacks(srvCb);
-
-      self->hid = new (std::nothrow) BLEHIDDevice(self->server);
-      if (self->hid) {
-        self->hid->manufacturer()->setValue("Pocketlume");
-        self->hid->pnp(0x02, 0xE502, 0xA111, 0x0210);
-        self->hid->hidInfo(0x00, 0x01);
-        self->hid->reportMap(const_cast<uint8_t *>(kHidReportMap), sizeof(kHidReportMap));
-        self->inKey = self->hid->inputReport(1);
-        self->inMedia = self->hid->inputReport(2);
-        self->hid->setBatteryLevel(100);
-        self->hid->startServices();
-
-        BLEAdvertising *adv = BLEDevice::getAdvertising();
-        if (adv) {
-          adv->setAppearance(HID_KEYBOARD);
-          adv->addServiceUUID(self->hid->hidService()->getUUID());
-          adv->setScanResponse(true);
-          adv->setMinPreferred(0x06);
-          adv->setMaxPreferred(0x12);
-        }
-        self->initialized = true;
-      }
+  void initNow() {
+    initScheduled.store(false);
+    if (!wantAdv.load()) {
+      state.store(static_cast<uint8_t>(BtState::Off));
+      return;
     }
 
-    if (self->initialized && self->wantAdv.load()) {
+    if (!initialized) {
+      size_t intFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      size_t intBlk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      Log::printf("bt_hid: starting BLE (internal free %u KB, largest %u KB)\n",
+                  static_cast<unsigned>(intFree >> 10), static_cast<unsigned>(intBlk >> 10));
+
+      if (!BLEDevice::init("Pocketlume Remote")) {
+        fail("BLE init failed (low internal RAM)");
+        return;
+      }
+
+      BLESecurity::setKeySize(16);
+      BLESecurity::setInitEncryptionKey();
+      BLESecurity::setRespEncryptionKey();
+      BLESecurity::setCapability(ESP_IO_CAP_NONE);
+      BLESecurity::setAuthenticationMode(true, false, true);
+      BLEDevice::setSecurityCallbacks(&secCb);
+
+      server = BLEDevice::createServer();
+      if (!server) {
+        fail("BLE server creation failed");
+        return;
+      }
+      server->setCallbacks(&srvCb);
+
+#if defined(CONFIG_NIMBLE_ENABLED)
+      int rc = ble_gatts_count_cfg(kNimbleHidSvcs);
+      if (rc != 0) {
+        fail("BLE GATT count failed");
+        return;
+      }
+      rc = ble_gatts_add_svcs(kNimbleHidSvcs);
+      if (rc != 0) {
+        fail("BLE GATT register failed");
+        return;
+      }
+      server->start();
+
+      BLEAdvertising *adv = BLEDevice::getAdvertising();
+      if (!adv) {
+        fail("BLE advertising unavailable");
+        return;
+      }
+      adv->setAppearance(HID_KEYBOARD);
+      adv->addServiceUUID(BLEUUID(static_cast<uint16_t>(0x1812)));
+      adv->setScanResponse(true);
+      adv->setMinPreferred(0x06);
+      adv->setMaxPreferred(0x12);
+#else
+      hid = new (std::nothrow) BLEHIDDevice(server);
+      if (!hid) {
+        fail("BLE HID allocation failed");
+        return;
+      }
+      hid->manufacturer()->setValue("Pocketlume");
+      hid->pnp(0x02, 0xE502, 0xA111, 0x0210);
+      hid->hidInfo(0x00, 0x01);
+      hid->reportMap(const_cast<uint8_t *>(kHidReportMap), sizeof(kHidReportMap));
+      inKey = hid->inputReport(1);
+      inMedia = hid->inputReport(2);
+      hid->setBatteryLevel(100);
+      hid->startServices();
+
+      BLEAdvertising *adv = BLEDevice::getAdvertising();
+      if (adv) {
+        adv->setAppearance(HID_KEYBOARD);
+        adv->addServiceUUID(hid->hidService()->getUUID());
+        adv->setScanResponse(true);
+        adv->setMinPreferred(0x06);
+        adv->setMaxPreferred(0x12);
+      }
+#endif
+      initialized = true;
+      Log::printf("bt_hid: ready\n");
+    }
+
+    if (initialized && wantAdv.load()) {
       BLEDevice::startAdvertising();
-      self->state.store(static_cast<uint8_t>(BtState::Advertising));
+      lastErr[0] = '\0';
+      state.store(static_cast<uint8_t>(BtState::Advertising));
     } else {
-      self->state.store(static_cast<uint8_t>(BtState::Off));
+      state.store(static_cast<uint8_t>(BtState::Off));
     }
-    vTaskDelete(nullptr);
+  }
+
+  static void asyncInitCb(void *ud) {
+    static_cast<HidEngine *>(ud)->initNow();
   }
 
   void start() {
     BtState st = getState();
     if (st == BtState::Starting || st == BtState::Advertising || st == BtState::Connected) return;
+    lastErr[0] = '\0';
     wantAdv.store(true);
     if (initialized) {
       BLEDevice::startAdvertising();
@@ -281,8 +472,9 @@ struct HidEngine {
       return;
     }
     state.store(static_cast<uint8_t>(BtState::Starting));
-    // Internal RAM stack required: BLE init touches NVS for bonding keys.
-    xTaskCreatePinnedToCore(initTask, "ble_hid_init", 4096, this, 1, nullptr, 0);
+    if (!initScheduled.exchange(true)) {
+      lv_async_call(asyncInitCb, this);
+    }
   }
 
   void stop() {
@@ -300,19 +492,43 @@ struct HidEngine {
   BtState getState() const { return static_cast<BtState>(state.load()); }
 
   bool sendKeyReport(uint8_t mod, uint8_t key) {
-    if (getState() != BtState::Connected || !inKey) return false;
+    if (getState() != BtState::Connected) return false;
+#if defined(CONFIG_NIMBLE_ENABLED)
+    uint16_t h = connHandle.load();
+    if (h == BLE_HS_CONN_HANDLE_NONE || s_keyHandle == 0) return false;
+    s_lastKeyRep[0] = mod;
+    s_lastKeyRep[1] = 0;
+    s_lastKeyRep[2] = key;
+    memset(&s_lastKeyRep[3], 0, 5);
+    os_mbuf *om = ble_hs_mbuf_from_flat(s_lastKeyRep, sizeof(s_lastKeyRep));
+    if (!om) return false;
+    return ble_gatts_notify_custom(h, s_keyHandle, om) == 0;
+#else
+    if (!inKey) return false;
     uint8_t rep[8] = {mod, 0, key, 0, 0, 0, 0, 0};
     inKey->setValue(rep, sizeof(rep));
     inKey->notify();
     return true;
+#endif
   }
 
   bool sendMediaReport(uint16_t bits) {
-    if (getState() != BtState::Connected || !inMedia) return false;
+    if (getState() != BtState::Connected) return false;
+#if defined(CONFIG_NIMBLE_ENABLED)
+    uint16_t h = connHandle.load();
+    if (h == BLE_HS_CONN_HANDLE_NONE || s_mediaHandle == 0) return false;
+    s_lastMediaRep[0] = static_cast<uint8_t>(bits & 0xFFu);
+    s_lastMediaRep[1] = static_cast<uint8_t>((bits >> 8) & 0xFFu);
+    os_mbuf *om = ble_hs_mbuf_from_flat(s_lastMediaRep, sizeof(s_lastMediaRep));
+    if (!om) return false;
+    return ble_gatts_notify_custom(h, s_mediaHandle, om) == 0;
+#else
+    if (!inMedia) return false;
     uint8_t rep[2] = {static_cast<uint8_t>(bits & 0xFFu), static_cast<uint8_t>((bits >> 8) & 0xFFu)};
     inMedia->setValue(rep, sizeof(rep));
     inMedia->notify();
     return true;
+#endif
   }
 };
 
@@ -324,6 +540,7 @@ HidEngine &engine() {
 #else
 
 struct HidEngine {
+  char lastErr[48] = {};
   void start() {}
   void stop() {}
   BtState getState() const { return BtState::Off; }
@@ -472,7 +689,11 @@ struct BtRemoteApp::Impl {
     bool fbExpired = (feedbackUntil != 0 && static_cast<int32_t>(millis() - feedbackUntil) >= 0);
     if (fbExpired) feedbackUntil = 0;
     if (st != lastState || fbExpired) {
+      bool justErrored = (st == BtState::Error && lastState != BtState::Error);
       refreshStatus(false);
+      if (justErrored && engine().lastErr[0]) {
+        Toast::error(engine().lastErr);
+      }
     }
   }
 
@@ -484,7 +705,7 @@ struct BtRemoteApp::Impl {
     const auto &p = Theme::pal();
     lv_color_t dotCol = p.muted;
     const char *stText = "Bluetooth Off";
-    const char *subText = "Tap Start to pair as \"Pocketlume Remote\"";
+    const char *subText = "Tap Start to advertise HID remote";
 
     switch (st) {
       case BtState::Off:
@@ -507,6 +728,11 @@ struct BtRemoteApp::Impl {
         stText = "Connected";
         subText = (feedbackUntil != 0 && feedbackText[0]) ? feedbackText : "Paired · taps send live HID commands";
         break;
+      case BtState::Error:
+        dotCol = p.error;
+        stText = "Bluetooth Error";
+        subText = engine().lastErr[0] ? engine().lastErr : "Could not start BLE HID";
+        break;
     }
 
     if (statusDot) lv_obj_set_style_bg_color(statusDot, dotCol, 0);
@@ -524,10 +750,17 @@ struct BtRemoteApp::Impl {
   lv_obj_t *padBtn(lv_obj_t *parent, const char *text, lv_coord_t h, bool accent,
                    lv_event_cb_t cb, void *cbUd) {
     lv_obj_t *b = lv_btn_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_add_style(b, Theme::btn(), 0);
+    lv_obj_add_style(b, Theme::btnPressed(), LV_STATE_PRESSED);
+    if (accent) {
+      lv_obj_add_style(b, Theme::accent(), 0);
+      lv_obj_add_style(b, Theme::accentPressed(), LV_STATE_PRESSED);
+    }
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_flex_grow(b, 1);
     lv_obj_set_height(b, h);
-    lv_obj_add_style(b, accent ? Theme::accent() : Theme::btn(), 0);
-    lv_obj_add_style(b, accent ? Theme::accentPressed() : Theme::btnPressed(), LV_STATE_PRESSED);
     lv_obj_set_style_radius(b, 12, 0);
     lv_obj_set_style_pad_all(b, 4, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, cbUd);
@@ -802,9 +1035,9 @@ void BtRemoteApp::onCreate(lv_obj_t *root, const Intent &) {
         (void)self;
 #else
         BtState st = engine().getState();
-        if (st == BtState::Off) {
+        if (st == BtState::Off || st == BtState::Error) {
           engine().start();
-          Toast::info("Advertising \"Pocketlume Remote\"");
+          Toast::info("Starting \"Pocketlume Remote\"...");
         } else {
           engine().stop();
           Toast::info("Advertising stopped");
