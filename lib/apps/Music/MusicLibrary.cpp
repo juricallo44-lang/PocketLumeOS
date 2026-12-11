@@ -22,11 +22,11 @@ namespace {
 constexpr const char *kListsPath = FS_ROOT "/music_lists.json";
 // The whole SD card (music is often not in /music), and /music on the flash
 constexpr const char *kRoots[2] = {SD_ROOT, FS_ROOT "/music"};
-constexpr int kMaxDepth = 8;
+constexpr int kMaxDepth = 12;
 constexpr int kMaxFavs = kMaxTracks;
 constexpr uint32_t kSaveDelayMs = 1500;
 constexpr size_t kMaxArt = 2 * 1024 * 1024;
-using Path = char[256];
+using Path = char[320];
 
 enum : uint8_t { kIdle, kRunning, kDone };
 
@@ -43,6 +43,9 @@ Track *s_stage = nullptr;
 int s_stageN = 0;
 std::atomic<uint8_t> s_scan{kIdle};
 std::atomic<int> s_examined{0};
+std::atomic<int> s_skippedAudio{0};
+std::atomic<int> s_skippedLong{0};
+std::atomic<int> s_skippedErr{0};
 uint32_t s_gen = 1;
 RemapFn s_hook = nullptr;
 
@@ -180,10 +183,19 @@ void sortTracks(Track *arr, int n) {
   heap_caps_free(tmp);
 }
 
+bool isOtherAudio(const char *name) {
+  static const char *const kOther[] = {"flac", "m4a", "aac", "ogg", "opus", "wma", "alac", "aiff", "aif", "ape"};
+  const char *ext = Storage::extension(name);
+  if (!ext || !ext[0]) return false;
+  for (const char *e : kOther)
+    if (!strcasecmp(ext, e)) return true;
+  return false;
+}
+
 // System folders and the folders the OS keeps its own files in
 bool skipDir(const char *dir, const char *name) {
-  if (name[0] == '.' || name[0] == '$') return true; // hidden, $RECYCLE.BIN
-  static const char *const kSystem[] = {"System Volume Information", "LOST.DIR", "FOUND.000", "Android"};
+  if (name[0] == '.') return true; // hidden dotfiles/macOS ._ folders
+  static const char *const kSystem[] = {"$RECYCLE.BIN", "System Volume Information", "LOST.DIR", "FOUND.000", "Android"};
   for (const char *s : kSystem)
     if (!strcasecmp(name, s)) return true;
   if (!strcmp(dir, SD_ROOT)) {
@@ -209,19 +221,31 @@ void walk(const char *dir, int depth) {
   int yielded = 0;
   for (;;) {
     if ((++yielded & 7) == 0) vTaskDelay(1); // feed IDLE0 watchdog on large SD cards
-    bool fits = false, isDir = false;
+    bool fits = false, isDir = false, typeUnknown = false;
     Storage::lock();
     struct dirent *e = readdir(d);
     if (e) {
       isDir = e->d_type == DT_DIR;
+      typeUnknown = e->d_type == DT_UNKNOWN;
       fits = dl + 1 + strlen(e->d_name) < sizeof(p); // never cut a path: it would open nothing
       if (fits) Storage::joinPath(p, sizeof(p), dir, e->d_name);
     }
     Storage::unlock();
     if (!e) break;
-    if (!fits) continue;
+    if (!fits) {
+      s_skippedLong.fetch_add(1);
+      continue;
+    }
     const char *name = Storage::baseName(p);
     if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+    struct stat st = {};
+    bool haveStat = false;
+    if (typeUnknown) {
+      Storage::lock();
+      haveStat = stat(p, &st) == 0;
+      Storage::unlock();
+      if (haveStat) isDir = S_ISDIR(st.st_mode);
+    }
     if (isDir) {
       if (depth >= kMaxDepth || skipDir(dir, name)) continue;
       size_t nl = strlen(name) + 1;
@@ -236,13 +260,18 @@ void walk(const char *dir, int depth) {
       memcpy(subs + subsLen, name, nl);
       subsLen += nl;
     } else if (s_stageN < kMaxTracks && AudioService::isPlayable(name)) {
-      struct stat st;
-      Storage::lock();
-      bool ok = stat(p, &st) == 0;
-      Storage::unlock();
+      bool ok = haveStat;
+      if (!ok) {
+        Storage::lock();
+        ok = stat(p, &st) == 0;
+        Storage::unlock();
+      }
       if (ok && probeFile(p, (uint32_t)st.st_size, s_stage[s_stageN])) ++s_stageN;
+      else s_skippedErr.fetch_add(1);
       s_examined.fetch_add(1);
       vTaskDelay(1);
+    } else if (isOtherAudio(name)) {
+      s_skippedAudio.fetch_add(1);
     }
   }
   Storage::lock();
@@ -262,7 +291,8 @@ void scanTask(void *) {
     walk(kRoots[r], 0);
     vTaskDelay(1);
   }
-  Log::printf("music: walk done (%d tracks), sorting...", s_stageN);
+  Log::printf("music: walk done (%d tracks, %d non-mp3/wav, %d long-path, %d open-err), sorting...", s_stageN,
+              s_skippedAudio.load(), s_skippedLong.load(), s_skippedErr.load());
   sortTracks(s_stage, s_stageN);
   vTaskDelay(1);
   Log::printf("music: scan done (%d tracks)", s_stageN);
@@ -402,6 +432,9 @@ void rescan() {
   if (!s_stage) return;
   s_stageN = 0;
   s_examined.store(0);
+  s_skippedAudio.store(0);
+  s_skippedLong.store(0);
+  s_skippedErr.store(0);
   s_scan.store(kRunning);
   ++s_gen;
   if (xTaskCreatePinnedToCore(scanTask, "musicscan", 16384, nullptr, 1, nullptr, 0) != pdPASS) {
@@ -413,6 +446,7 @@ void rescan() {
 
 bool scanning() { return s_scan.load() != kIdle; }
 int scanned() { return s_examined.load(); }
+int skippedUnsupported() { return s_skippedAudio.load(); }
 uint32_t generation() { return s_gen; }
 void setRemapHook(RemapFn fn) { s_hook = fn; }
 

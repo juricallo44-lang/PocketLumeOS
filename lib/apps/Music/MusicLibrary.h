@@ -23,7 +23,7 @@ constexpr int kMaxRecent = 30;
 constexpr int kNameLen = 40;
 
 struct Track {
-  char path[256];
+  char path[320];
   char title[72];
   char artist[56];
   char album[56];
@@ -50,6 +50,7 @@ void begin();     // allocate, load the lists, start the first scan (idempotent)
 void rescan();
 bool scanning();
 int scanned();    // files examined by the running scan
+int skippedUnsupported(); // non-MP3/WAV audio files (.flac/.m4a/.ogg/.opus/etc.) skipped in last scan
 void poll();      // takes over a finished scan, saves changed lists (called every few hundred ms)
 uint32_t generation(); // changes whenever the table or the lists change
 using RemapFn = void (*)(const int32_t *newId, int oldCount);

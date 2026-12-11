@@ -482,8 +482,14 @@ private:
         if (const MusicLib::Track *t = MusicLib::track(i)) total += t->durMs;
       char d[16];
       MusicLib::fmtDuration(total, d, sizeof(d));
-      snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s of music%s", MusicLib::count(), d,
-               Storage::sdMounted() ? "" : "  \xE2\x80\xA2  no SD card");
+      int skipped = MusicLib::skippedUnsupported();
+      if (!Storage::sdMounted()) {
+        snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s  \xE2\x80\xA2  no SD card", MusicLib::count(), d);
+      } else if (skipped > 0) {
+        snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s  \xE2\x80\xA2  %d non-MP3/WAV", MusicLib::count(), d, skipped);
+      } else {
+        snprintf(s, sizeof(s), "%d songs  \xE2\x80\xA2  %s of music", MusicLib::count(), d);
+      }
     }
     lv_label_set_text(status_, s);
   }
