@@ -121,31 +121,54 @@ PY
   [[ -f docs/HANDOVER.md ]] && cp docs/HANDOVER.md "$TMP_PKG/HANDOVER.md"
 
   # Helper: upload new or update existing file in-place (zero duplicates, preserves Drive links)
+  # Pass "skip_same_size" as 2nd arg for media folders so unchanged binaries aren't re-uploaded.
   sync_folder() {
     local folder_id="$1"
-    shift
+    local skip_same="$2"
+    shift 2
     local listing
     listing="$("$GDRIVE_BIN" readonly ls "$folder_id" --json)"
     for filepath in "$@"; do
       [[ -f "$filepath" ]] || continue
-      local fname existing_id
+      local fname local_sz info existing_id remote_sz
       fname="$(basename "$filepath")"
-      existing_id="$(python3 -c '
+      local_sz="$(stat -c %s "$filepath")"
+      info="$(python3 -c '
 import json, sys
 items = json.loads(sys.stdin.read() or "[]")
 target = sys.argv[1]
 for it in items:
     if it.get("name") == target and it.get("mimeType") != "application/vnd.google-apps.folder":
-        print(it.get("id", ""))
+        print(f"{it.get(\"id\", \"\")}|{it.get(\"size\", \"\")}")
         break
 ' "$fname" <<< "$listing")"
-      if [[ -n "$existing_id" ]]; then
-        echo "      [update] $fname ($existing_id)"
-        "$GDRIVE_BIN" mutate update "$existing_id" "$filepath" >/dev/null
-      else
-        echo "      [upload] $fname"
-        "$GDRIVE_BIN" mutate upload "$filepath" --parent "$folder_id" >/dev/null
+      existing_id="${info%%|*}"
+      remote_sz="${info#*|}"
+      if [[ -n "$existing_id" && "$skip_same" == "skip_same_size" && "$remote_sz" == "$local_sz" ]]; then
+        echo "      [unchanged] $fname ($local_sz B)"
+        continue
       fi
+      local attempt=1
+      while true; do
+        if [[ -n "$existing_id" ]]; then
+          echo "      [update] $fname ($existing_id)"
+          if "$GDRIVE_BIN" mutate update "$existing_id" "$filepath" >/dev/null; then
+            break
+          fi
+        else
+          echo "      [upload] $fname"
+          if "$GDRIVE_BIN" mutate upload "$filepath" --parent "$folder_id" >/dev/null; then
+            break
+          fi
+        fi
+        if [[ "$attempt" -ge 3 ]]; then
+          echo "      [ERROR] Failed to sync $fname after 3 attempts" >&2
+          return 1
+        fi
+        echo "      [retry $attempt/3] Drive rate-limited; waiting 15s..."
+        sleep 15
+        attempt=$((attempt + 1))
+      done
       sleep 0.5
     done
   }
@@ -153,7 +176,7 @@ for it in items:
   echo ""
   echo "[4/4] Syncing to Google Drive..."
   echo "  -> PocketLumeOS (https://drive.google.com/drive/folders/$GDRIVE_MAIN_FOLDER)"
-  sync_folder "$GDRIVE_MAIN_FOLDER" \
+  sync_folder "$GDRIVE_MAIN_FOLDER" "always" \
     "$TMP_PKG/README.md" \
     "$TMP_PKG/BOARDS.md" \
     "$TMP_PKG/HANDOVER.md" \
@@ -166,7 +189,7 @@ for it in items:
     media_files=("$MEDIA_DIR"/*)
     shopt -u nullglob
     if [[ ${#media_files[@]} -gt 0 ]]; then
-      sync_folder "$GDRIVE_MEDIA_FOLDER" "${media_files[@]}"
+      sync_folder "$GDRIVE_MEDIA_FOLDER" "skip_same_size" "${media_files[@]}"
     fi
   fi
 fi
