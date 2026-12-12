@@ -108,6 +108,69 @@ void dumpMirror() {
   Serial.write(reinterpret_cast<const uint8_t *>("SSEND\n"), 6);
 }
 
+// Fast RLE-compressed binary frame dump for smooth USB video recording (DEVTOOLS only).
+// Format: "RSH1" (4B) + uint16 w + uint16 h + uint8 swap + uint8 pad + uint32 payloadBytes
+// Payload: sequence of packets:
+//   flag 0x80|count (count 1..128): repeat next 2-byte pixel `count` times
+//   flag count-1    (count 1..128): `count` literal 2-byte pixels follow
+void dumpMirrorRle() {
+  if (!s_mirror) return;
+  constexpr size_t kTotalPx = (size_t)LCD_WIDTH * LCD_HEIGHT;
+  // Worst case RLE is <= 2.02x raw; allocate in PSRAM once
+  static uint8_t *s_rle = nullptr;
+  if (!s_rle) {
+    s_rle = static_cast<uint8_t *>(heap_caps_malloc(kTotalPx * 2 + 4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+  if (!s_rle) return;
+  size_t out = 0;
+  size_t i = 0;
+  while (i < kTotalPx) {
+    uint16_t px = s_mirror[i];
+    size_t run = 1;
+    while (run < 128 && i + run < kTotalPx && s_mirror[i + run] == px) ++run;
+    if (run >= 3) {
+      s_rle[out++] = (uint8_t)(0x80u | (run - 1));
+      s_rle[out++] = (uint8_t)(px & 0xFF);
+      s_rle[out++] = (uint8_t)(px >> 8);
+      i += run;
+    } else {
+      size_t start = i;
+      size_t lit = 0;
+      while (lit < 128 && i < kTotalPx) {
+        if (i + 2 < kTotalPx && s_mirror[i] == s_mirror[i + 1] && s_mirror[i] == s_mirror[i + 2]) break;
+        ++i;
+        ++lit;
+      }
+      s_rle[out++] = (uint8_t)(lit - 1);
+      memcpy(s_rle + out, &s_mirror[start], lit * 2);
+      out += lit * 2;
+    }
+  }
+  uint8_t hdr[14];
+  memcpy(hdr, "RSH1", 4);
+  hdr[4] = (uint8_t)(LCD_WIDTH & 0xFF);
+  hdr[5] = (uint8_t)(LCD_WIDTH >> 8);
+  hdr[6] = (uint8_t)(LCD_HEIGHT & 0xFF);
+  hdr[7] = (uint8_t)(LCD_HEIGHT >> 8);
+  hdr[8] = s_swap ? 1 : 0;
+  hdr[9] = 0;
+  uint32_t sz = (uint32_t)out;
+  memcpy(hdr + 10, &sz, 4);
+  Serial.write(hdr, sizeof(hdr));
+  // Write in 1024-byte chunks so USB CDC TX buffer never drops bytes
+  size_t sent = 0;
+  while (sent < out) {
+    size_t chunk = out - sent > 1024 ? 1024 : out - sent;
+    size_t w = Serial.write(s_rle + sent, chunk);
+    if (w == 0) {
+      delay(1);
+    } else {
+      sent += w;
+    }
+  }
+  Serial.flush();
+}
+
 void startInject(int x1, int y1, int x2, int y2, uint32_t dur) {
   s_inj.x1 = (int16_t)x1;
   s_inj.y1 = (int16_t)y1;
@@ -137,6 +200,7 @@ void hitTest(int x, int y) {
 void runCommand(const char *c) {
   int a = 0, b = 0, x = 0, y = 0, ms = 0;
   if (strcmp(c, "SHOT") == 0) dumpMirror();
+  else if (strcmp(c, "RSHOT") == 0) dumpMirrorRle();
   else if (sscanf(c, "HIT %d %d", &a, &b) == 2) hitTest(a, b);
   else if (sscanf(c, "TAP %d %d", &a, &b) == 2) startInject(a, b, a, b, 80);
   else if (sscanf(c, "LONG %d %d", &a, &b) == 2) startInject(a, b, a, b, 900);
