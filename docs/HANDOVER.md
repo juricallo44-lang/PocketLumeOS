@@ -4,7 +4,7 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 
 - **Repository:** https://github.com/juricallo44-lang/PocketLumeOS
 - **Web Flasher (GitHub Pages):** https://juricallo44-lang.github.io/PocketLumeOS/
-- **Branch:** `main` (latest published tag: `v1.0.1`; `main` has additional fixes ready for `v1.0.2`)
+- **Branch:** `main` (latest release: `v1.0.2` with 6 Phone boards, DevTools USB A/V edition, and 7 Camera Node boards)
 
 ---
 
@@ -59,7 +59,7 @@ Use this document to pick up development on any PC or in a fresh AI coding sessi
 - **AI Assistant (`lib/apps/AiAssistant/`, `lib/os_logic/src/aichat.cpp`):** Google Gemini & NVIDIA NIM with live `/models` picker, photo/text file attachments, and proper LVGL 8.3 line wrapping.
 - **Linphone SIP (`lib/os_services/src/SipService.cpp`, `MessagesApp.cpp`):** TCP `;alias` + public `Contact` re-registration, RFC 3862 `message/cpim` unwrapping, 512-char messages, fast STUN caching, Dynamic Island call notification, fixed keyboard ancestor scroll.
 - **Music (`lib/apps/Music/MusicLibrary.cpp`, `lib/dr_flac/`):** Supports MP3, WAV, and native **FLAC** (`dr_flac` in PSRAM + `os_logic/flacmeta`); replaced recursive `qsort` on `Track` structs with O(1)-stack iterative heapsort with periodic `vTaskDelay(1)` yields.
-- **Web Flasher & SEO (`web/`):** `robots.txt`, `sitemap.xml`, `favicon.svg`, OpenGraph/Twitter/JSON-LD (`PocketlumeOS` / `Pocket Lume OS`), Google Search Console verification tag, and automatic IndexNow ping in `.github/workflows/pages.yml`.
+- **DevTools USB Capture & Publish Automation:** [`docs/DEVTOOLS.md`](DEVTOOLS.md) (`RSHOT` fast RLE screen capture + `AUDON`/`AUDPULL` simultaneous speaker & USB PCM audio tap + `scripts/usb_capture.py`) and one-command GitHub + Google Drive sync (`scripts/publish_all.sh` + `.agents/skills/pocketlume-publish/`).
 
 ---
 

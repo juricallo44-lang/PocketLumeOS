@@ -19,20 +19,35 @@ import json
 import os
 import shutil
 
-# product id -> (release file, name shown by ESP Web Tools)
+# product id -> (release file, name shown by ESP Web Tools, chipFamily)
 PRODUCTS = {
-    "phone": ("PocketlumeOS_ES3C35P.bin", "PocketlumeOS for the ES3C35P"),
-    "camera": ("PocketlumeOS_CameraNode.bin", "PocketlumeOS camera node"),
+    # Phone — Standard releases (6 ESP32-S3 boards)
+    "phone": ("PocketlumeOS_ES3C35P.bin", "PocketlumeOS (ES3C35P)", "ESP32-S3"),
+    "phone_jc3248w535": ("PocketlumeOS_JC3248W535.bin", "PocketlumeOS (JC3248W535)", "ESP32-S3"),
+    "phone_waveshare_s3_35": ("PocketlumeOS_Waveshare_S3_35.bin", "PocketlumeOS (Waveshare S3-3.5)", "ESP32-S3"),
+    "phone_cyd_s3_3248s035": ("PocketlumeOS_CYD_S3_3248S035.bin", "PocketlumeOS (3.5\" S3 CYD)", "ESP32-S3"),
+    "phone_devkit_st7796": ("PocketlumeOS_S3_DevKit_ST7796.bin", "PocketlumeOS (S3 DevKit ST7796)", "ESP32-S3"),
+    "phone_devkit_ili9488": ("PocketlumeOS_S3_DevKit_ILI9488.bin", "PocketlumeOS (S3 DevKit ILI9488)", "ESP32-S3"),
+    # Phone — DevTools USB Capture & Remote Control Edition
+    "phone_devtools": ("PocketlumeOS_ES3C35P_DevTools.bin", "PocketlumeOS DevTools (ES3C35P)", "ESP32-S3"),
+    # Camera Nodes (7 ESP32 / ESP32-S3 boards)
+    "camera": ("PocketlumeOS_CameraNode.bin", "PocketlumeOS Camera Node (OV7670 S3)", "ESP32-S3"),
+    "cam_esp32s3_cam": ("PocketlumeOS_Cam_ESP32S3_CAM.bin", "PocketlumeOS Camera (ESP32-S3-CAM)", "ESP32-S3"),
+    "cam_xiao_s3": ("PocketlumeOS_Cam_XIAO_S3_Sense.bin", "PocketlumeOS Camera (XIAO ESP32S3 Sense)", "ESP32-S3"),
+    "cam_s3_eye": ("PocketlumeOS_Cam_ESP32S3_EYE.bin", "PocketlumeOS Camera (ESP32-S3-EYE)", "ESP32-S3"),
+    "cam_m5_cams3": ("PocketlumeOS_Cam_M5Stack_CamS3.bin", "PocketlumeOS Camera (M5Stack CamS3)", "ESP32-S3"),
+    "cam_aithinker": ("PocketlumeOS_Cam_AI_Thinker.bin", "PocketlumeOS Camera (AI-Thinker ESP32-CAM)", "ESP32"),
+    "cam_wrover": ("PocketlumeOS_Cam_WROVER.bin", "PocketlumeOS Camera (ESP32-WROVER-CAM)", "ESP32"),
 }
 MAX_VERSIONS = 30
 
 
-def manifest(name, version, binary):
+def manifest(name, version, binary, chip_family="ESP32-S3"):
     return {
         "name": name,
         "version": version,
         "new_install_prompt_erase": True,
-        "builds": [{"chipFamily": "ESP32-S3", "parts": [{"path": binary, "offset": 0}]}],
+        "builds": [{"chipFamily": chip_family, "parts": [{"path": binary, "offset": 0}]}],
     }
 
 
@@ -56,7 +71,7 @@ def build(web, releases, assets, out, repo):
             "products": {},
         }
         dest = os.path.join(out, "firmware", tag)
-        for pid, (binary, name) in PRODUCTS.items():
+        for pid, (binary, name, chip) in PRODUCTS.items():
             path = os.path.join(src, binary)
             if not os.path.isfile(path):
                 continue
@@ -64,11 +79,12 @@ def build(web, releases, assets, out, repo):
             shutil.copyfile(path, os.path.join(dest, binary))
             mf = "manifest-%s.json" % pid
             with open(os.path.join(dest, mf), "w", encoding="utf-8") as f:
-                json.dump(manifest(name, version, binary), f, indent=2)
+                json.dump(manifest(name, version, binary, chip), f, indent=2)
             entry["products"][pid] = {
                 "manifest": "firmware/%s/%s" % (tag, mf),
                 "file": "firmware/%s/%s" % (tag, binary),
                 "bytes": os.path.getsize(path),
+                "chip": chip,
             }
         if entry["products"]:
             versions.append(entry)

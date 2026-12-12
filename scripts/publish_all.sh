@@ -90,7 +90,7 @@ if [[ "$SKIP_DRIVE" -eq 0 ]]; then
   git archive --format=zip --prefix=PocketLumeOS/ -o "$TMP_PKG/PocketLumeOS-Source-Code.zip" HEAD
 
   mkdir -p "$TMP_PKG/fw/phone" "$TMP_PKG/fw/camera_node"
-  for env in es3c35p jc3248w535 waveshare_s3_35 cyd_s3_3248s035 s3_devkit_st7796 s3_devkit_ili9488; do
+  for env in es3c35p devtools jc3248w535 waveshare_s3_35 cyd_s3_3248s035 s3_devkit_st7796 s3_devkit_ili9488; do
     if [[ -f ".pio/build/$env/PocketlumeOS.bin" ]]; then
       mkdir -p "$TMP_PKG/fw/phone/$env"
       cp ".pio/build/$env/PocketlumeOS.bin" "$TMP_PKG/fw/phone/$env/"
@@ -118,6 +118,7 @@ PY
 
   [[ -f README.md ]] && cp README.md "$TMP_PKG/README.md"
   [[ -f docs/BOARDS.md ]] && cp docs/BOARDS.md "$TMP_PKG/BOARDS.md"
+  [[ -f docs/DEVTOOLS.md ]] && cp docs/DEVTOOLS.md "$TMP_PKG/DEVTOOLS.md"
   [[ -f docs/HANDOVER.md ]] && cp docs/HANDOVER.md "$TMP_PKG/HANDOVER.md"
 
   # Helper: upload new or update existing file in-place (zero duplicates, preserves Drive links)
@@ -179,6 +180,7 @@ for it in items:
   sync_folder "$GDRIVE_MAIN_FOLDER" "always" \
     "$TMP_PKG/README.md" \
     "$TMP_PKG/BOARDS.md" \
+    "$TMP_PKG/DEVTOOLS.md" \
     "$TMP_PKG/HANDOVER.md" \
     "$TMP_PKG/PocketLumeOS-Source-Code.zip" \
     "$TMP_PKG/PocketLumeOS-Compiled-Firmwares.zip"

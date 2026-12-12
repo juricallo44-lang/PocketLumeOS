@@ -1,8 +1,8 @@
 {
   "v": 1,
-  "version": "1.0.1",
-  "tag": "v1.0.1",
-  "camera_version": "1.0.1",
-  "notes": "Hybrid App Store + Wi-Fi OTA, Albanian & European characters (ë/ç), Control Center music controls, bottom swipe-up minimize, Music scan watchdog fix, SIP/AI/Browser reliability.",
-  "url": "https://github.com/juricallo44-lang/PocketLumeOS/releases/download/v1.0.1/PocketlumeOS_ES3C35P_ota.bin"
+  "version": "1.0.2",
+  "tag": "v1.0.2",
+  "camera_version": "1.0.2",
+  "notes": "49 built-in apps: 17 Board Games (Chess w/ timers, Elo bots & pawn promotion fix), 16-step Drum Machine, BLE HID Remote, native FLAC playback, SD .bin-to-App launcher, Gallery progressive JPEG fix, +48 KB internal RAM reclaimed for AI/Browser/BLE, 6 Phone + 7 Camera Node board ports, and DevTools USB video+audio capture.",
+  "url": "https://github.com/juricallo44-lang/PocketLumeOS/releases/download/v1.0.2/PocketlumeOS_ES3C35P_ota.bin"
 }

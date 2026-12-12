@@ -2,21 +2,23 @@
 
 # PocketlumeOS
 
-**A phone-style operating system for the ES3C35P ESP32-S3 ("CYD") board.**
-46 built-in apps, a real launcher, lock screen, AI Assistant, Hybrid App Store with Wi-Fi OTA, SD `.bin` launcher with Hold-BOOT recovery, Linphone SIP calls/SMS, three themes, and ESP-NOW device-to-device messaging.
+**An open-source smartphone operating system for ESP32-S3 3.5" touchscreen boards.**
+49 built-in apps, native FLAC/MP3/WAV music player, 17 board games (FIDE Chess with timers & Elo bots), 16-step Drum Machine, BLE HID Remote, AI Assistant, Hybrid App Store with Wi-Fi OTA, SD `.bin`-to-App launcher with Hold-BOOT recovery, Linphone SIP calls/SMS, wireless ESP-NOW camera streaming, and multi-board support (**6 Phone boards + 7 Camera Node boards**).
 
 [![CI](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml/badge.svg)](https://github.com/juricallo44-lang/PocketLumeOS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/juricallo44-lang/PocketLumeOS?color=ff6b1a)](https://github.com/juricallo44-lang/PocketLumeOS/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-ESP32--S3-orange)
 ![LVGL](https://img.shields.io/badge/LVGL-8.3.11-informational)
-![Apps](https://img.shields.io/badge/apps-46-success)
+![Apps](https://img.shields.io/badge/apps-49-success)
 
 **[Web Flasher](https://juricallo44-lang.github.io/PocketLumeOS/)** •
 [Flash it](#flash-it-in-2-minutes) •
-[Build it](#build-from-source) •
+[Supported Boards](docs/BOARDS.md) •
+[DevTools USB Capture](docs/DEVTOOLS.md) •
+[Build from source](#build-from-source) •
 [First boot](#first-boot-checklist) •
-[Write an app](docs/WRITING_AN_APP.md) •
-[Contribute](CONTRIBUTING.md)
+[Handover Guide](docs/HANDOVER.md)
 
 </div>
 
@@ -24,219 +26,154 @@
 
 ## Highlights
 
-- **Feels like a phone.** Lock screen with an optional 4-digit PIN, a 4-page
-  launcher with a dock, status bar, Control Center (pull down from the top),
-  Recents (swipe up), edge-swipe Back, toasts and a full on-screen keyboard.
-- **44 built-in apps.** Communication, productivity, tools, games and media.
-  The [full list is below](#the-44-apps).
-- **No router needed to talk.** Messages, Mail and Phone (intercom calls with
-  real audio) work between nearby PocketlumeOS boards over ESP-NOW. They also
-  work over your LAN.
-- **Internet calls.** Phone calls Linphone users (free sip.linphone.org
-  accounts) over Wi-Fi: SIP with G.711 audio, echo cancellation and NAT
-  handling. In Linphone set Media encryption to None.
-- **Wireless camera.** An ESP32-S3 with an OV7670 runs the
-  [camera node firmware](camera_node/README.md), finds PocketlumeOS devices in
-  range over ESP-NOW and streams live video to the Camera app after you allow
-  it once. Take photos, or scan QR codes for links, Wi-Fi, contacts and text.
-- **Online when you want it.** Weather (Open-Meteo), Hacker News, and a
-  web browser that shows pictures, all over verified HTTPS with an offline cache.
-- **Three live themes.** Obsidian (dark), Ember (orange on charcoal) and
-  Light. They switch instantly, with no reboot.
-- **Hardware-friendly.** Every board quirk (colour order, inversion, touch
-  orientation, screen start-up sequence, LED order) can be fixed **on the
-  device** in About & Help, with no rebuild needed.
-- **Built to be hacked on.** About 39k lines of plain C++17 in small modules.
-  Pure logic is unit-tested on your PC, and a leak-check build opens and
-  closes every app 20 times.
+- **Feels like a real smartphone.** Slide-to-unlock Lock Screen (with optional 4-digit PIN), 5-page launcher with dock, status bar, Control Center (pull down from top with Now Playing music controls), live snapshot Recents switcher (swipe up), swipe-up minimize, edge-swipe Back, toasts, Albanian & European character keyboard (`Ç Ë ç ë À–Ü €`), and true ESP32-S3 deep sleep on `BOOT`.
+- **49 built-in apps.** Communication, productivity, tools, 17 board/puzzle games, audio synth, BLE HID remote, AI assistant, and media. See the [full list below](#the-49-apps).
+- **Native FLAC, MP3 & WAV music player.** Full library scanner (SD + internal flash), embedded cover art, 5-band parametric EQ, playlists, chiptunes, and a **16-step 5-voice synthesized Drum Machine** (808 Kick, Snare, Hat, Clap, Synth Bass).
+- **17 Board & Puzzle Games.** Full FIDE Chess (Chess.com-style Bullet/Blitz/Rapid timers, 200/500/750/1000 Elo bots, illegal-move blocking, castling, en passant, and pawn promotion), Ludo, Checkers, Connect Four, Othello, Mancala, Gomoku, Nine Men's Morris, Battleship, Minesweeper, and more.
+- **No router needed to talk + Internet SIP calls.** Messages, Mail, and intercom voice calls work peer-to-peer over ESP-NOW or LAN, plus full Wi-Fi **SIP VoIP calls & texting** (Linphone) with `esp-sr` echo cancellation.
+- **Hybrid App Store, Wi-Fi OTA & SD `.bin`-to-App Launcher.** Install lightweight JSON mini-apps, update PocketlumeOS over Wi-Fi, or pin up to 12 ESP32-S3 `.bin` firmwares from your microSD card directly onto the Home Screen — with a custom hold-`BOOT` (2 s) factory-recovery bootloader so you can always return to PocketlumeOS without losing user data.
+- **Multi-board hardware support.** Ready-to-build PlatformIO & Web Flasher targets for **6 ESP32-S3 3.5" Phone boards** and **7 ESP32 / ESP32-S3 Camera Node boards** — see [docs/BOARDS.md](docs/BOARDS.md).
+- **DevTools Edition (USB Screen, Touch & Live Audio Capture).** Flash the optional DevTools build to control the phone over USB, record crisp screen video (`RSHOT`), and tap simultaneous speaker + USB 16-bit PCM audio (`AUDON`/`AUDPULL`) — see [docs/DEVTOOLS.md](docs/DEVTOOLS.md).
+- **Three live themes.** Obsidian (dark), Ember (orange on charcoal), and Light — switch instantly with no reboot.
 
-## Hardware
+## Supported Hardware
+
+### Primary Board: LCDWIKI / Hosyond **ES3C35P**
 
 | Part | Details |
 |---|---|
 | Board | LCDWIKI / Hosyond **ES3C35P** 3.5" ESP32-S3 display module |
-| MCU | ESP32-S3-N16R8: 2 x 240 MHz, 16 MB flash, 8 MB OPI PSRAM |
-| Screen | 3.5" IPS, 320x480, ST77922 controller on QSPI |
-| Touch | Capacitive, I2C (address 0x55 or 0x38) |
-| Audio | ES8311 codec, speaker amplifier and microphone |
-| Extras | WS2812B RGB LED, microSD slot (SD_MMC 4-bit), battery input |
+| MCU | ESP32-S3-N16R8: 2 × 240 MHz, 16 MB QIO Flash, 8 MB OPI PSRAM |
+| Screen | 3.5" IPS, 320×480, ST77922 controller on QSPI |
+| Touch | Capacitive I2C (`ST7123` / `FT6336` at `0x55` or `0x38`) |
+| Audio | ES8311 codec, SC8002B speaker amplifier, onboard microphone |
+| Extras | WS2812B RGB LED, microSD slot (4-bit `SD_MMC`), battery ADC, `BOOT` button |
 
-See [docs/HARDWARE.md](docs/HARDWARE.md) for the full pin map.
+### Additional Supported Boards ([docs/BOARDS.md](docs/BOARDS.md))
+- **Phone boards (6 total):** `es3c35p`, `jc3248w535` (Guition/Sunton AXS15231B), `waveshare_s3_35` (Waveshare ST7796 + TCA9554 + ES8311), `cyd_s3_3248s035` (3.5" S3 CYD ST7796 + GT911), `s3_devkit_st7796`, and `s3_devkit_ili9488` (DIY kits with FT6336/GT911/XPT2046 + SPI SD).
+- **Camera Node boards (7 total):** `camera_node` (ESP32-S3 + OV7670 SW JPEG), `esp32s3_cam` (Freenove/Goouuu/YD N16R8), `xiao_esp32s3_sense`, `esp32s3_eye`, `m5stack_cams3`, `esp32_cam_aithinker` (classic ESP32), and `esp32_wrover_cam` (classic ESP32).
 
 ## Flash it in 2 minutes
 
-**Easiest: the [PocketlumeOS web flasher](https://juricallo44-lang.github.io/PocketLumeOS/).**
-Open it in Chrome or Edge on a computer, pick **Phone** or **Camera node** and a
-version (the latest is selected), plug the board in and click **Connect**. When
-it asks "Erase device?", tick it for a first install and leave it unticked for
-an update, so your settings and messages stay. It uses
-[ESP Web Tools](https://esphome.github.io/esp-web-tools/).
+**Easiest: the [PocketlumeOS Web Flasher](https://juricallo44-lang.github.io/PocketLumeOS/).**
+Open it in Chrome or Edge on a computer, pick **Phone (Standard)**, **DevTools (USB A/V)**, or **Camera Node**, select your board model and version (latest is pre-selected), plug in via USB, and click **Connect**.
+- Tick **"Erase device?"** for a brand-new install.
+- Leave **"Erase device?"** unticked when updating or switching between Standard and DevTools so your settings, notes, messages, and paired cameras stay safe.
 
-Each [release](https://github.com/juricallo44-lang/PocketLumeOS/releases) also has
-the files to flash by hand: **`PocketlumeOS_ES3C35P.bin`** for the phone and
-**`PocketlumeOS_CameraNode.bin`** for a camera node. Each one contains the
-bootloader, the partition table and the app, and goes to address `0x0`.
-
-**From a terminal:**
+Each [GitHub Release](https://github.com/juricallo44-lang/PocketLumeOS/releases) also ships merged factory `.bin` images (bootloader + partition table + app) that flash at address `0x0`:
 
 ```bash
 pip install esptool
+# ESP32-S3 Phone (ES3C35P):
 esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_ES3C35P.bin
+# DevTools USB Screen + Audio Capture Edition:
+esptool.py --chip esp32s3 write_flash 0x0 PocketlumeOS_ES3C35P_DevTools.bin
+# Classic ESP32 Camera Node (AI-Thinker / WROVER):
+esptool.py --chip esp32 write_flash 0x0 PocketlumeOS_Cam_AI_Thinker.bin
 ```
 
-> If the port isn't found, hold **BOOT**, tap **RESET**, release **BOOT**, then try again.
+> If the port isn't detected, hold **BOOT**, tap **RESET**, release **BOOT**, then try again.
 
-More options are in [docs/FLASHING.md](docs/FLASHING.md).
+## DevTools USB Screen & Audio Capture
+
+Want to record crisp demo videos or stream live CYD music/drums over USB while they also play out of the speaker? Flash the **DevTools** build from the Web Flasher (or `pio run -e devtools -t upload`) and use [`scripts/usb_capture.py`](scripts/usb_capture.py):
+
+```bash
+pip install pyserial
+python3 scripts/usb_capture.py shot  --out screen.png
+python3 scripts/usb_capture.py audio --out music.wav --seconds 20 --stereo
+python3 scripts/usb_capture.py video --out demo.mp4  --seconds 25
+```
+
+Full step-by-step tutorial & serial command protocol: **[docs/DEVTOOLS.md](docs/DEVTOOLS.md)**.
 
 ## Build from source
 
-You need [PlatformIO](https://platformio.org/install), either the CLI or the
-VS Code extension. Everything else downloads on the first build.
+You need [PlatformIO](https://platformio.org/install) (CLI or VS Code extension). Everything else downloads automatically on the first build.
 
 ```bash
 git clone https://github.com/juricallo44-lang/PocketLumeOS.git
 cd PocketLumeOS
-pio run                    # build the firmware
-pio run -t upload          # flash it over USB
-pio device monitor         # watch the serial log (115200 baud)
+pio run -e es3c35p -t upload             # build & flash default ES3C35P phone
+pio run -e devtools -t upload            # build & flash DevTools USB capture edition
+pio run -e jc3248w535 -t upload          # or any board env in docs/BOARDS.md
+pio run -d camera_node -e esp32s3_cam -t upload  # build & flash a camera node
 ```
 
 | Task | Command |
 |---|---|
-| Build | `pio run` |
-| Flash firmware | `pio run -t upload` |
-| Flash the internal file system (`data/`) | `pio run -t uploadfs` (erases notes, messages and photos on the device) |
+| Build default phone (`es3c35p`) | `pio run` |
+| Build DevTools edition | `pio run -e devtools` |
+| Build another phone board | `pio run -e <env>` (see [docs/BOARDS.md](docs/BOARDS.md)) |
+| Build a camera node board | `pio run -d camera_node -e <env>` |
+| Flash LittleFS data (`data/`) | `pio run -t uploadfs` (erases user files on internal flash) |
 | Serial monitor | `pio device monitor -b 115200` |
-| Host unit tests | `pio test -e native` (needs `gcc`/`g++` on PATH) |
-| Leak-check build | `pio run -e stress -t upload`, then read the serial log |
-
-The first build takes a few minutes while PlatformIO downloads the ESP32
-toolchain. After that, builds are incremental.
+| Host unit tests (102 cases) | `pio test -e native` (needs `gcc`/`g++` on PATH) |
+| Leak-check stress build | `pio run -e stress -t upload` |
 
 ## Making a release
 
-Push a version tag:
+Push an annotated version tag:
 
 ```bash
-git tag v1.12.0
-git push origin v1.12.0
+git tag -a v1.0.2 -m "PocketlumeOS v1.0.2"
+git push origin v1.0.2
 ```
 
-GitHub Actions then runs the tests, builds the phone and camera node firmware
-with that version stamped in (About shows it), publishes a release with both
-`.bin` files, and adds the version to the web flasher. A tag with a dash, such
-as `v1.13.0-beta.1`, becomes a pre-release. Builds made without a tag show the
-`git describe` version, for example `1.12.0-3-gab12cd3`.
+GitHub Actions automatically runs all 102 native tests, builds all 6 phone boards + DevTools + all 7 camera node boards with `v1.0.2` stamped in, publishes the GitHub Release + `SHA256SUMS.txt`, and rebuilds the [Web Flasher](https://juricallo44-lang.github.io/PocketLumeOS/) on GitHub Pages.
 
 ## First boot checklist
 
-Every display and touch panel batch can differ slightly. PocketlumeOS lets you
-fix all of these on the device, and saves the fix.
+Every display and touch panel batch can differ slightly. PocketlumeOS lets you fix all of these on the device and saves your settings:
 
-1. **Serial log.** Look for `boot: ESP32-S3 ... flash 16 MB, PSRAM 8192 KB`, then
-   `i2c: device at 0x18` (audio codec) and `0x55` or `0x38` (touch). Then
-   the splash screen and setup wizard appear.
-2. **Colours.** Open *About & Help > Screen > Show patterns*. The bars should
-   read white, yellow, cyan, green, magenta, red, blue, black.
-   - Black looks white: toggle **Invert** (`LCD_INVERT`).
-   - Red and blue are swapped: toggle **BGR** (`LCD_BGR`).
-   - Speckled colours everywhere: toggle **Byte swap** (`LV_COLOR_16_SWAP`).
-   - Garbage or a blank screen: use the second start-up sequence
-     (`LCD_INIT_VARIANT 1`). Pick it in About & Help, or press **BOOT 3 times
-     during the splash**.
-3. **Touch.** Open *About & Help > Hardware > Digitizer* and reach the 8 edge
-   targets. If the dot moves the wrong way, set **Swap X/Y** or **Invert X/Y**
-   (`TOUCH_SWAP_XY`, `TOUCH_INVERT_X`, `TOUCH_INVERT_Y`). If taps land a
-   little off, run *Settings > Display > Calibrate touch*.
-4. **Flicker or tearing.** Lower `LCD_QSPI_HZ` (default 40 MHz).
-5. **LED.** Open *About & Help > Hardware > LED colour order* and tap Red. If
-   the LED shows another colour, change the order (`LED_ORDER`).
+1. **Serial log.** Look for `boot: ESP32-S3 ... flash 16 MB, PSRAM 8192 KB`, `i2c: device at 0x18` (ES8311) and `0x55`/`0x38` (touch), and `heap: int ~110 KB`.
+2. **Colours.** Open *About & Help → Screen → Show patterns*. Toggle **Invert**, **BGR**, **Byte swap**, or **Init variant** (or press **BOOT 3 times during splash**) if needed.
+3. **Touch.** Open *About & Help → Hardware → Digitizer* or *Settings → Display → Touch calibration* to adjust orientation or calibrate resistive/capacitive touch.
+4. **LED.** Open *About & Help → Hardware → LED colour order* if Red/Green are swapped.
 
-To bake a fix into the firmware, set the macro in
-[`lib/es3c35p_hal/include/board_pins.h`](lib/es3c35p_hal/include/board_pins.h).
+## Wireless Camera Node
 
-## Camera node
+Any of the 7 supported camera boards ([docs/BOARDS.md](docs/BOARDS.md)) pairs automatically with any PocketlumeOS phone over encrypted ESP-NOW — no router required, and it follows your Wi-Fi channel when connected. See [camera_node/README.md](camera_node/README.md) for wiring and LED status codes.
 
-A camera node is a second board: an ESP32-S3 with PSRAM and an OV7670 sensor
-module (the 18-pin board without FIFO). Build and flash it with
-`pio run -d camera_node -t upload`. Full instructions, the status LED and
-pin changes are in [camera_node/README.md](camera_node/README.md).
+## The 49 Apps
 
-| OV7670 | ESP32-S3 GPIO | | OV7670 | ESP32-S3 GPIO |
-|---|---|---|---|---|
-| 3V3 | 3V3 | | D0 | 16 |
-| GND | GND | | D1 | 17 |
-| SIOD (SDA) | 4 | | D2 | 18 |
-| SIOC (SCL) | 5 | | D3 | 47 |
-| VSYNC | 6 | | D4 | 39 |
-| HREF | 7 | | D5 | 40 |
-| PCLK | 9 | | D6 | 41 |
-| XCLK | 15 | | D7 | 42 |
-| RESET | 3V3 | | PWDN | GND |
-
-1. Power the node. Its LED blinks blue while it searches.
-2. Open **Camera**, tab **Viewfinder**. PocketlumeOS asks "Camera node Cam-XXXX
-   wants to connect". Tap **Allow** (or tap the list button and **Connect**).
-3. The picture appears. Paired nodes reconnect on their own, with a "Camera
-   connected" toast and a camera glyph in the status bar.
-
-A node accepts new devices only while it has none, for 5 minutes after power-on
-or after a press of its BOOT button. Rename or forget nodes in
-**Settings > Camera**. The link is encrypted after pairing, and it keeps working
-while PocketlumeOS is connected to Wi-Fi: the node follows the router's channel.
-
-## The 44 apps
-
-| Communication & core | Productivity & life | Tools | Games & media |
+| Communication & Core | Productivity & Life | Tools & Utilities | Games, Media & Extras |
 |---|---|---|---|
-| Phone: dialpad, call log, intercom and SIP internet calls | Maps: offline world map, pins, distances | Convert: units | Metro Run: 3-lane endless runner |
-| Messages: chat between devices | Tasks: to-dos with priorities | Tip Split | Reaction: reflex test |
-| Weather: now, 48 h chart, 16 days, day details | Reminders: fire even when closed | Percent | 2048 |
-| News: Hacker News reader | Journal: daily entry and mood | Password: generator | Music: MP3/WAV player, equalizer, playlists, chiptunes, recorder |
-| Clock: world, alarms, stopwatch, timer | Shopping: list by aisle | Morse: text to beeps | Photos: BMP / PNG / JPG gallery |
-| Calculator: standard and scientific | Habits: 8 habits with streaks | Binary: dec / hex / bin / oct | Camera: live view from camera nodes, photos, QR scan and maker |
-| Notes: plain-text notes | Water: daily goal and history | Colors: HEX / RGB565 / HSV | Settings |
-| Files: flash and SD browser | Breathe: guided breathing | Flashlight: white, warm, red, SOS | About & Help: diagnostics and guide |
-| Calendar: month view and agenda | Wallet: income and expenses | Dice: D4 to D100 | |
-| Contacts | Books: .txt e-reader | Coin: flip with stats | |
-| Mail: device-to-device mail | Compass: dial, sun direction | Random: numbers and picker | |
-| Browser: web pages with pictures | Bookmarks: saved pages | Multiply: times-table drill | |
+| **Phone:** dialpad, call log, ESP-NOW intercom & Linphone SIP calls | **Maps:** offline world map, pins, distances | **Convert:** unit converter | **Games (17):** Chess (timers & 200–1000 Elo bots), Ludo, Checkers, Connect Four, Othello, Mancala, Gomoku, Battleship, Minesweeper, etc. |
+| **Messages:** ESP-NOW, LAN & SIP texting | **Tasks:** prioritized to-dos | **Tip Split** | **Drums:** 16-step 5-voice synthesized drum machine & pads |
+| **Weather:** now, 48 h chart, 16-day forecast | **Reminders:** background alerts | **Percent** | **BT Remote:** lazy BLE HID Keyboard & Media remote |
+| **News:** Hacker News reader | **Journal:** daily entries & mood | **Password:** entropy generator | **Music:** FLAC / MP3 / WAV player, cover art, 5-band EQ, playlists, chiptunes, voice recorder |
+| **Clock:** world clock, alarms, stopwatch, timer | **Shopping:** list by aisle | **Morse:** text to audio/LED | **Photos:** baseline/progressive JPEG, PNG, BMP gallery + procedural generator |
+| **Calculator:** standard & scientific | **Habits:** 8 habits with streaks | **Binary:** dec / hex / bin / oct | **Camera:** live ESP-NOW viewfinder, snapshots, AVI recording, QR scanner & generator |
+| **Notes:** plain-text notes | **Water:** daily goal & history | **Colors:** HEX / RGB565 / HSV | **AI Assistant:** Google Gemini & NVIDIA NIM with photo/file attachments |
+| **Files:** SD & LittleFS manager + `.bin` launcher | **Breathe:** guided breathing | **Flashlight:** white, warm, red, SOS | **App Store:** mini-app catalog, Wi-Fi OTA updates & SD `.bin`-to-App installer |
+| **Calendar:** month view & agenda | **Wallet:** income & expenses | **Dice:** D4–D100 roller | **Metro Run:** 3-lane endless runner |
+| **Contacts** | **Books:** `.txt` e-reader | **Coin:** flip with stats | **2048** & **Reaction** |
+| **Mail:** device-to-device mail | **Compass:** dial & sun direction | **Random:** picker & shuffler | **Settings** & **About & Help** |
+| **Browser:** HTTPS reader with progressive JPEGs | **Bookmarks** | **Multiply:** times-table drill | |
 
-## How it is put together
+## Repository Structure
 
+```text
+src/main.cpp                  boot sequence and FreeRTOS task creation
+include/lv_conf.h             LVGL 8.3 configuration (PSRAM allocator)
+lib/es3c35p_hal/              multi-board HAL (6 phone boards, QSPI/SPI displays, touch, I2S + DEVTOOLS tap, SD)
+lib/Arduino_ST77922/          QSPI ST77922 panel driver for Arduino_GFX
+lib/dr_flac/                  native FLAC decoder (PSRAM)
+lib/os_services/              storage, settings, network/TLS, audio, ESP-NOW chat/camera, SIP VoIP, daemon
+lib/ui_shell/                 themes, widgets, keyboard, launcher, Control Center, Recents, BinApps
+lib/os_logic/                 pure C++17 engines (chess, board games, FLAC/MP3/JPEG/QR/SIP/HTML), host-tested
+lib/apps/                     all 49 built-in apps
+lib/cam_crypto/               X25519 pairing crypto shared with camera nodes
+camera_node/                  7-board ESP32 / ESP32-S3 wireless camera firmware
+web/                          ESP Web Tools flasher, OTA manifest & mini-app store
+scripts/                      USB capture CLI, Web Flasher builder, bootloader hook & publish_all.sh
+test/                         102 Unity host unit tests for os_logic
+docs/                         BOARDS.md, DEVTOOLS.md, HANDOVER.md, INTENTS.md
 ```
-src/main.cpp            boot sequence and task creation
-include/lv_conf.h       LVGL configuration
-lib/es3c35p_hal/        board pins, display + LVGL glue, touch, I2C, codec, LED, battery, SD
-lib/Arduino_ST77922/    QSPI panel driver for Arduino_GFX
-lib/os_services/        storage, settings, network, time, audio, LED, ESP-NOW chat and camera link, stores, daemon
-lib/ui_shell/           theme, widgets, keyboard, launcher, status bar, lock screen, app manager
-lib/os_logic/           pure C++ logic, unit-tested on the host
-lib/apps/               the 44 apps and the shared app kit
-lib/cam_crypto/         X25519 pairing helpers shared with the camera node
-camera_node/            firmware for the ESP32-S3 + OV7670 camera node
-test/                   Unity tests for os_logic
-data/                   LittleFS image content
-docs/                   architecture, hardware, flashing, app guide, intents
-```
 
-Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the tasks, services,
-shell and apps fit together. To add your own app, read
-[docs/WRITING_AN_APP.md](docs/WRITING_AN_APP.md).
+## Contributing & License
 
-## Contributing
+Bug reports, new board ports, apps, and fixes are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
 
-Bug reports, ideas, new apps and fixes are all welcome. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md). Please follow the
-[Code of Conduct](CODE_OF_CONDUCT.md). To report a security issue, see
-[SECURITY.md](SECURITY.md).
-
-## License
-
-PocketlumeOS is released under the [MIT License](LICENSE). Use it, change it,
-share it or sell it, as long as you keep the copyright notice. Third-party
-code and libraries are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-PocketlumeOS is a community project. It is not affiliated with LCDWIKI,
-Hosyond or Espressif.
+Released under the **[MIT License](LICENSE)**. Third-party libraries are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). PocketlumeOS is an independent community project and is not affiliated with LCDWIKI, Hosyond, Waveshare, Guition, or Espressif.
