@@ -203,6 +203,7 @@ public:
   }
 
   void unmount() override {
+    closePromoOverlay();
     stopTimers();
     freeSprites();
     root_ = nullptr;
@@ -259,6 +260,7 @@ private:
   uint8_t legalMask_[64] = {0}; // 0=none, 1=quiet, 2=capture
   int pendingPromoFrom_ = -1;
   int pendingPromoTo_ = -1;
+  int8_t pendingPromoChoice_ = 0;
   uint32_t lastTick_ = 0;
 
   // Widgets
@@ -636,9 +638,7 @@ private:
       // Attempt move if legal
       if (legalMask_[bSq] != 0) {
         if (game_.needsPromotion(selSq_, bSq)) {
-          pendingPromoFrom_ = selSq_;
-          pendingPromoTo_ = bSq;
-          showPromoOverlay();
+          showPromoOverlay(selSq_, bSq);
           return;
         }
         commitMove(selSq_, bSq, 5);
@@ -706,8 +706,26 @@ private:
     maybeScheduleAi();
   }
 
-  void showPromoOverlay() {
+  static void asyncDismissPromo(void *ud) {
+    static_cast<ChessView *>(ud)->closePromoOverlay();
+  }
+
+  static void asyncCommitPromo(void *ud) {
+    auto *s = static_cast<ChessView *>(ud);
+    int f = s->pendingPromoFrom_;
+    int t = s->pendingPromoTo_;
+    int8_t pr = s->pendingPromoChoice_;
+    s->closePromoOverlay();
+    if (f >= 0 && t >= 0 && pr >= 2 && pr <= 5) {
+      s->commitMove(f, t, pr);
+    }
+  }
+
+  void showPromoOverlay(int from, int to) {
     closePromoOverlay();
+    pendingPromoFrom_ = from;
+    pendingPromoTo_ = to;
+    pendingPromoChoice_ = 0;
     promoOverlay_ = lv_obj_create(root_);
     lv_obj_remove_style_all(promoOverlay_);
     lv_obj_set_size(promoOverlay_, 320, 432);
@@ -715,6 +733,14 @@ private:
     lv_obj_set_style_bg_color(promoOverlay_, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(promoOverlay_, LV_OPA_60, 0);
     lv_obj_add_flag(promoOverlay_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(
+        promoOverlay_,
+        [](lv_event_t *e) {
+          if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+          auto *s = static_cast<ChessView *>(lv_event_get_user_data(e));
+          lv_async_call(asyncDismissPromo, s);
+        },
+        LV_EVENT_CLICKED, this);
 
     lv_obj_t *card = Ui::card(promoOverlay_);
     lv_obj_set_size(card, 260, 114);
@@ -745,21 +771,23 @@ private:
           [](lv_event_t *e) {
             auto *ctx = static_cast<IdxCtx *>(lv_event_get_user_data(e));
             ChessView *s = ctx->self;
-            int f = s->pendingPromoFrom_, t = s->pendingPromoTo_;
-            int8_t pr = (int8_t)ctx->idx;
-            s->closePromoOverlay();
-            s->commitMove(f, t, pr);
+            if (s->pendingPromoChoice_ != 0) return; // guard against double-tap
+            s->pendingPromoChoice_ = (int8_t)ctx->idx;
+            lv_async_call(asyncCommitPromo, s);
           },
           LV_EVENT_CLICKED, &promoCtx_[i]);
     }
   }
 
   void closePromoOverlay() {
+    lv_async_call_cancel(asyncCommitPromo, this);
+    lv_async_call_cancel(asyncDismissPromo, this);
     if (promoOverlay_) {
       lv_obj_del(promoOverlay_);
       promoOverlay_ = nullptr;
     }
     pendingPromoFrom_ = pendingPromoTo_ = -1;
+    pendingPromoChoice_ = 0;
   }
 
   void maybeScheduleAi() {
