@@ -139,7 +139,7 @@ items = json.loads(sys.stdin.read() or "[]")
 target = sys.argv[1]
 for it in items:
     if it.get("name") == target and it.get("mimeType") != "application/vnd.google-apps.folder":
-        print(f"{it.get(\"id\", \"\")}|{it.get(\"size\", \"\")}")
+        print(str(it.get("id", "")) + "|" + str(it.get("size", "")))
         break
 ' "$fname" <<< "$listing")"
       existing_id="${info%%|*}"
