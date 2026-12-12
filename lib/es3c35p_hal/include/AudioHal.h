@@ -13,4 +13,14 @@ size_t writeFrames(const int16_t *stereo, size_t frames, uint32_t timeoutMs);
 size_t readFrames(int16_t *stereo, size_t frames);
 void ampEnable(bool on);
 bool ampOn();
+
+#ifdef DEVTOOLS
+// Simultaneous speaker + USB audio capture tap (DEVTOOLS builds only; 0 bytes in release).
+// channels: 1 = mono 16-bit PCM (default, lowest USB bandwidth), 2 = stereo 16-bit PCM.
+void usbTapEnable(bool on, uint8_t channels = 1);
+bool usbTapEnabled();
+uint8_t usbTapChannels();
+// Drains buffered 16-bit PCM samples into dst (up to maxSamples).
+size_t usbTapPop(int16_t *dst, size_t maxSamples, uint32_t &outRate, uint8_t &outCh);
+#endif
 } // namespace AudioHal

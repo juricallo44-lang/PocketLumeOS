@@ -12,6 +12,7 @@
 #include <string.h>
 #ifdef DEVTOOLS
 #include <mbedtls/base64.h>
+#include "AudioHal.h"
 #endif
 
 #include "I2CBus.h"
@@ -171,6 +172,38 @@ void dumpMirrorRle() {
   Serial.flush();
 }
 
+// Drain tapped audio PCM over USB CDC (simultaneous speaker + USB capture, DEVTOOLS only).
+// Format: "AUD1" (4B) + uint32 rate + uint8 channels + uint8 bits(16) + uint32 payloadBytes + PCM16LE
+void dumpAudioPull() {
+  constexpr size_t kMaxSamples = 32768; // 64 KB max per pull
+  static int16_t *s_audTmp = nullptr;
+  if (!s_audTmp) {
+    s_audTmp = static_cast<int16_t *>(heap_caps_malloc(kMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+  uint32_t rate = AudioHal::rate();
+  uint8_t ch = AudioHal::usbTapChannels();
+  size_t n = s_audTmp ? AudioHal::usbTapPop(s_audTmp, kMaxSamples, rate, ch) : 0;
+  uint32_t bytes = (uint32_t)(n * sizeof(int16_t));
+  uint8_t hdr[14];
+  memcpy(hdr, "AUD1", 4);
+  memcpy(hdr + 4, &rate, 4);
+  hdr[8] = ch;
+  hdr[9] = 16;
+  memcpy(hdr + 10, &bytes, 4);
+  Serial.write(hdr, sizeof(hdr));
+  if (bytes > 0) {
+    const auto *src = reinterpret_cast<const uint8_t *>(s_audTmp);
+    size_t sent = 0;
+    while (sent < bytes) {
+      size_t chunk = bytes - sent > 1024 ? 1024 : bytes - sent;
+      size_t w = Serial.write(src + sent, chunk);
+      if (w == 0) delay(1);
+      else sent += w;
+    }
+  }
+  Serial.flush();
+}
+
 void startInject(int x1, int y1, int x2, int y2, uint32_t dur) {
   s_inj.x1 = (int16_t)x1;
   s_inj.y1 = (int16_t)y1;
@@ -201,7 +234,18 @@ void runCommand(const char *c) {
   int a = 0, b = 0, x = 0, y = 0, ms = 0;
   if (strcmp(c, "SHOT") == 0) dumpMirror();
   else if (strcmp(c, "RSHOT") == 0) dumpMirrorRle();
-  else if (sscanf(c, "HIT %d %d", &a, &b) == 2) hitTest(a, b);
+  else if (strcmp(c, "AUDPULL") == 0) dumpAudioPull();
+  else if (strcmp(c, "AUDOFF") == 0) {
+    AudioHal::usbTapEnable(false);
+    Serial.println("AUDOFF");
+  } else if (strcmp(c, "AUDON") == 0) {
+    AudioHal::usbTapEnable(true, 1);
+    Serial.printf("AUDOK %u 1\n", (unsigned)AudioHal::rate());
+  } else if (sscanf(c, "AUDON %d", &a) == 1) {
+    uint8_t ch = (a == 2) ? 2 : 1;
+    AudioHal::usbTapEnable(true, ch);
+    Serial.printf("AUDOK %u %u\n", (unsigned)AudioHal::rate(), (unsigned)ch);
+  } else if (sscanf(c, "HIT %d %d", &a, &b) == 2) hitTest(a, b);
   else if (sscanf(c, "TAP %d %d", &a, &b) == 2) startInject(a, b, a, b, 80);
   else if (sscanf(c, "LONG %d %d", &a, &b) == 2) startInject(a, b, a, b, 900);
   else if (sscanf(c, "SWIPE %d %d %d %d %d", &a, &b, &x, &y, &ms) == 5) startInject(a, b, x, y, (uint32_t)ms);
